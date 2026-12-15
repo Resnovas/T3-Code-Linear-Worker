@@ -293,7 +293,8 @@ export const makeFakeThreads = (options: FakeThreadsOptions): FakeThreads => {
     if (refusal !== undefined) return Promise.resolve(toolError(refusal, 'T3 refused the synthetic ' + name + ' call.'))
     const delay = options.delays?.[name]
     if (delay === undefined) return Promise.resolve(handler(args))
-    return new Promise((resolve) => setTimeout(resolve, delay)).then(() => handler(args))
+    // The check is repeated inside the callback, where the earlier one no longer narrows.
+    return new Promise((resolve) => setTimeout(resolve, delay)).then(() => (typeof handler === 'function' ? handler(args) : undefined))
   }
 
   return { projects, threads, calls, handle }
