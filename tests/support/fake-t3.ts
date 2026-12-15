@@ -21,6 +21,7 @@ import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { type FakeThreads, type FakeThreadsOptions, makeFakeThreads } from './fake-threads.js'
 import { capabilities as defaultCapabilities, projectPages } from './fixtures.js'
 
 // An in-process stand-in for T3 Code: the four OAuth endpoints and the MCP
@@ -115,6 +116,8 @@ export interface FakeT3Options {
    * such as `elsewhere/project-two`.
    */
   readonly notCheckouts?: ReadonlyArray<string>
+  /** The projects, threads and run scripts behind the project and thread tools. */
+  readonly threads?: FakeThreadsOptions
 }
 
 export interface FakeT3 {
@@ -141,6 +144,8 @@ export interface FakeT3 {
   readonly issuedTokens: Array<string>
   /** Point the environment at this fake. */
   readonly config: ConfigProvider.ConfigProvider
+  /** The projects, threads and tool calls behind the project and thread tools. */
+  readonly t3: FakeThreads
 }
 
 const t3Script = (exitCode: number, output: string | undefined) => `const args = process.argv.slice(2).join(' ')
@@ -208,6 +213,7 @@ export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, n
       const issuedTokens: Array<string> = []
       const challenges = new Map<string, string>()
       let mcpSession = 0
+      const t3 = makeFakeThreads(options.threads ?? {})
 
       const server: Server = createServer(async (request, response) => {
         const body = await readBody(request)
@@ -265,7 +271,10 @@ export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, n
             return response.end()
           }
           let result: unknown = {}
-          if (message.method === 'initialize') {
+          const threadAnswer = message.method === 'tools/call' ? t3.handle(message.params.name, message.params.arguments ?? {}) : undefined
+          if (threadAnswer !== undefined) {
+            result = await threadAnswer
+          } else if (message.method === 'initialize') {
             mcpSession += 1
             response.setHeader('mcp-session-id', `mcp-session-${mcpSession}`)
             result = { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fake-t3', version: '0' } }
@@ -305,7 +314,7 @@ export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, n
         join(t3Home, 'userdata', 'server-runtime.json'),
         JSON.stringify({ version: 1, pid: process.pid, port, host: '127.0.0.1', origin, startedAt: '2030-01-01T00:00:00.000Z' }),
       )
-      return { origin, t3Home, home, projects, projectFolder, binary, requests, liveTokens, issuedTokens, config: homesConfig(t3Home, home), server, root }
+      return { origin, t3Home, home, projects, projectFolder, binary, requests, liveTokens, issuedTokens, config: homesConfig(t3Home, home), t3, server, root }
     }),
     ({ server, root }) =>
       Effect.promise(() => new Promise<void>((resolve) => {

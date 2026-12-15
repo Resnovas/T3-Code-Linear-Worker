@@ -24,6 +24,7 @@ import { locateT3, type T3Server } from './locator.js'
 import { connectMcp, listProjects, type McpConnection, readCapabilities, type T3Project } from './mcp.js'
 import { signIn, type T3Session } from './sign-in.js'
 import { findT3Binary } from './t3-binary.js'
+import { callT3, type ToolCall } from './threads.js'
 
 /**
  * Everything this program asks of T3 Code, as one service. The agent and
@@ -51,6 +52,8 @@ export interface T3ClientShape {
   readonly capabilities: (connection: McpConnection) => Effect.Effect<Capabilities, McpCallFailed>
   /** Lists T3's projects. */
   readonly projects: (connection: McpConnection) => Effect.Effect<ReadonlyArray<T3Project>, McpCallFailed>
+  /** Calls one T3 tool, such as sending a message to a thread, and decodes its answer. */
+  readonly call: <A>(connection: McpConnection, call: ToolCall<A>) => Effect.Effect<A, McpCallFailed>
 }
 
 /** The platform services the live T3 client is built from. */
@@ -115,6 +118,14 @@ export class T3Client extends Context.Tag('@resnovas/t3-code-linear-worker/T3Cli
          * @returns Every T3 project, in T3 order.
          */
         projects: (connection) => Effect.provide(listProjects(connection), platform),
+        /**
+         * Calls a tool.
+         *
+         * @param connection - The MCP conversation.
+         * @param toolCall - The tool, its arguments and the decoder for its answer.
+         * @returns The decoded answer.
+         */
+        call: (connection, toolCall) => Effect.provide(callT3(connection, toolCall), platform),
       }),
     ),
   )

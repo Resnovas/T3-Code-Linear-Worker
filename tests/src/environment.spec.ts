@@ -18,7 +18,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { ConfigProvider, Effect, Option } from 'effect'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { homeDirectory, homeDirectoryFor, modelsMode, searchPath, t3BinaryOverride, t3HomeDirectory } from '../../src/environment.js'
+import { homeDirectory, homeDirectoryFor, instructionsMode, modelsMode, runtimeMode, searchPath, t3BinaryOverride, t3HomeDirectory } from '../../src/environment.js'
 
 const withVariables = (entries: ReadonlyArray<readonly [string, string]>) => Effect.withConfigProvider(ConfigProvider.fromMap(new Map(entries)))
 
@@ -61,5 +61,20 @@ describe('environment', () => {
       expect(yield* modelsMode.pipe(withVariables([]))).toBe('favorites')
       expect(yield* modelsMode.pipe(withVariables([['T3_LINEAR_MODELS', ' ALL ']]))).toBe('all')
       expect(yield* modelsMode.pipe(withVariables([['T3_LINEAR_MODELS', 'everything']]))).toBe('favorites')
+    }))
+
+  it.effect('starts threads with full access unless T3_LINEAR_RUNTIME_MODE names another of T3\'s modes', () =>
+    Effect.gen(function* () {
+      expect(yield* runtimeMode.pipe(withVariables([]))).toBe('full-access')
+      expect(yield* runtimeMode.pipe(withVariables([['T3_LINEAR_RUNTIME_MODE', ' Auto-Accept-Edits ']]))).toBe('auto-accept-edits')
+      const wrong = yield* Effect.flip(runtimeMode.pipe(withVariables([['T3_LINEAR_RUNTIME_MODE', 'yolo']])))
+      expect(wrong.message).toBe('T3_LINEAR_RUNTIME_MODE is yolo, but it must be one of approval-required, auto-accept-edits, auto, full-access.')
+    }))
+
+  it.effect('forwards the instructions unless T3_LINEAR_INSTRUCTIONS is none', () =>
+    Effect.gen(function* () {
+      expect(yield* instructionsMode.pipe(withVariables([]))).toBe('forward')
+      expect(yield* instructionsMode.pipe(withVariables([['T3_LINEAR_INSTRUCTIONS', ' NONE ']]))).toBe('none')
+      expect(yield* instructionsMode.pipe(withVariables([['T3_LINEAR_INSTRUCTIONS', 'forward']]))).toBe('forward')
     }))
 })

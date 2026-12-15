@@ -22,7 +22,9 @@ import { Option, Schema } from 'effect'
 /**
  * The JSON-RPC error codes this agent answers with. `signedOut` (-32000) is
  * the code the worker reads as "signed out", so it is used only when T3 Code
- * is not running or refused the sign-in on `session/new`.
+ * is not running or refused the sign-in; `sessionNotFound` (-32002) is read
+ * as a session that no longer exists, so it is used only for a resumed
+ * session whose T3 thread is gone.
  *
  * @example
  * ```ts
@@ -40,6 +42,8 @@ export const ErrorCode = {
   internal: -32603,
   /** T3 Code is not running or refused the sign-in. */
   signedOut: -32000,
+  /** The T3 thread a resumed session names no longer exists. */
+  sessionNotFound: -32002,
 } as const
 
 const RequestId = Schema.Union(Schema.Number, Schema.String)
@@ -132,8 +136,8 @@ export function encodeResult(id: RequestId, result: unknown): string {
  * ```ts
  * import { encodeError, ErrorCode } from './framing.js'
  *
- * encodeError(1, ErrorCode.internal, 'This build does not run sessions yet.')
- * // => '{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"This build does not run sessions yet."}}'
+ * encodeError(1, ErrorCode.internal, 'T3 Code could not open the thread.')
+ * // => '{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"T3 Code could not open the thread."}}'
  * ```
  * @param id - The request being answered.
  * @param code - The JSON-RPC error code.
@@ -142,4 +146,23 @@ export function encodeResult(id: RequestId, result: unknown): string {
  */
 export function encodeError(id: RequestId, code: number, message: string): string {
   return JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })
+}
+
+/**
+ * Writes a notification from the agent, such as `session/update`, as one line
+ * of JSON, without the newline.
+ *
+ * @example
+ * ```ts
+ * import { encodeNotification } from './framing.js'
+ *
+ * encodeNotification('session/update', { sessionId: 's1' })
+ * // => '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1"}}'
+ * ```
+ * @param method - The JSON-RPC method name, such as `session/update`.
+ * @param params - The notification parameters.
+ * @returns The JSON text.
+ */
+export function encodeNotification(method: string, params: unknown): string {
+  return JSON.stringify({ jsonrpc: '2.0', method, params })
 }

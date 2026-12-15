@@ -14,8 +14,10 @@
  * DELETING THIS NOTICE AUTOMATICALLY VOIDS YOUR LICENSE.
  */
 
+import { NodeContext } from '@effect/platform-node'
 import { describe, expect, it } from '@effect/vitest'
 import { type ConfigProvider, Duration, Effect, Fiber, Layer, Option, Queue, Stream } from 'effect'
+import { join } from 'node:path'
 import { runAgent } from '../../../src/acp/agent.js'
 import { T3NotRunning } from '../../../src/errors.js'
 import { GRANT_LIMIT, REVOKE_LIMIT } from '../../../src/sign-in.js'
@@ -188,23 +190,33 @@ describe('ACP agent', () => {
       expect(odd.liveTokens.size).toBe(0)
     }).pipe(Effect.provide(platform)))
 
-  it.scopedLive('does not run real sessions yet and rejects unknown methods', () =>
+  it.scopedLive('refuses requests it cannot serve with one sentence each, and revokes a session that could not open', () =>
     Effect.gen(function* () {
       const fake = yield* makeFakeT3()
+      const missing = join(fake.home, 'no-such-folder')
       const answers = yield* converse(fake.config, [
         initialize(1, discoveryCapabilities),
-        sessionNew(2, [{ type: 'http', name: 'linear_workbench', url: 'http://127.0.0.1:1/mcp', headers: [] }]),
+        { jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: missing, mcpServers: [{ type: 'http', name: 'linear_workbench', url: 'http://127.0.0.1:1/mcp', headers: [] }] } },
         { jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId: 'x', prompt: [] } },
         { jsonrpc: '2.0', id: 4, method: 'session/resume', params: { sessionId: 'x' } },
         { jsonrpc: '2.0', id: 5, method: 'authenticate', params: {} },
         { jsonrpc: '2.0', id: 6, method: 'session/set_config_option', params: { sessionId: 'x' } },
+        { jsonrpc: '2.0', id: 7, method: 'session/load', params: { sessionId: 'x' } },
+        { jsonrpc: '2.0', id: 8, method: 'session/prompt', params: { sessionId: 'x' } },
+        { jsonrpc: '2.0', id: 9, method: 'session/resume', params: {} },
+        { jsonrpc: '2.0', id: 10, method: 'session/new', params: { mcpServers: [{ type: 'http', name: 'linear_workbench', url: 'http://127.0.0.1:1/mcp', headers: [] }] } },
       ])
-      expect(answers[1]?.error).toStrictEqual({ code: -32603, message: 'This build does not run sessions yet.' })
-      expect(answers[2]?.error?.code).toBe(-32603)
-      expect(answers[3]?.error?.code).toBe(-32603)
+      expect(answers[1]?.error).toStrictEqual({ code: -32603, message: 'The folder ' + missing + ' could not be found.' })
+      expect(answers[2]?.error).toStrictEqual({ code: -32602, message: 'This process has no open session with the id x.' })
+      expect(answers[3]?.error).toStrictEqual({ code: -32603, message: 'This agent cannot read the session id x.' })
       expect(answers[4]?.error).toStrictEqual({ code: -32601, message: 'The method authenticate is not supported by this agent.' })
       expect(answers[5]?.error?.code).toBe(-32602)
-      expect(oauthRequests(fake)).toBe(0)
+      expect(answers[6]?.error).toStrictEqual({ code: -32601, message: 'The method session/load is not supported by this agent.' })
+      expect(answers[7]?.error).toStrictEqual({ code: -32602, message: 'The session/prompt parameters are not valid.' })
+      expect(answers[8]?.error).toStrictEqual({ code: -32602, message: 'The session/resume parameters are not valid.' })
+      expect(answers[9]?.error).toStrictEqual({ code: -32602, message: 'The session/new parameters are not valid.' })
+      expect(fake.issuedTokens).toHaveLength(1)
+      expect(fake.liveTokens.size).toBe(0)
     }).pipe(Effect.provide(platform)))
 
   it.scopedLive('reports when T3 Code offers no models', () =>
@@ -340,10 +352,11 @@ describe('ACP agent', () => {
         connect: () => Effect.die('unused'),
         capabilities: () => Effect.die('unused'),
         projects: () => Effect.die('unused'),
+        call: () => Effect.die('unused'),
       })
       const answers: Array<Answer> = []
       yield* runAgent(Stream.make([initialize(1, {}), sessionNew(2), initialize(3, discoveryCapabilities), sessionNew(4)].map((message) => JSON.stringify(message)).join('\n') + '\n'), (line) =>
-        Effect.sync(() => void answers.push(JSON.parse(line) as Answer))).pipe(Effect.provide(client))
+        Effect.sync(() => void answers.push(JSON.parse(line) as Answer))).pipe(Effect.provide(Layer.merge(client, NodeContext.layer)))
       expect(answers[1]?.error).toStrictEqual({ code: -32000, message: 'T3 Code is not running: synthetic.' })
       expect(answers[3]?.error).toStrictEqual({ code: -32603, message: 'Linear\'s worker stopped the agent before T3 Code listed its models.' })
     }))

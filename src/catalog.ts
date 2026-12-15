@@ -556,3 +556,107 @@ export function applyConfigChange(catalog: Catalog, selection: Selection, config
   }
   return Either.left('There is no setting called ' + configId + '.')
 }
+
+/**
+ * A model choice in the form T3's thread tools take: the provider instance,
+ * the model, and the options as `{ id, value }` pairs.
+ *
+ * @example
+ * ```ts
+ * import type { ThreadModel } from './catalog.js'
+ *
+ * const model: ThreadModel = { instanceId: 'codex', model: 'model-a', options: [{ id: 'effort', value: 'high' }] }
+ * ```
+ */
+export interface ThreadModel {
+  /** The T3 provider instance. */
+  readonly instanceId: string
+  /** The T3 model id. */
+  readonly model: string
+  /** The effort, under its T3 option id, and a toggle switched on, if the entry has them. */
+  readonly options: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>
+}
+
+/**
+ * Turns a selection into the model choice T3's thread tools take: the effort
+ * goes back under the model's own T3 option id, and a toggle entry switches
+ * its boolean option on.
+ *
+ * @example
+ * ```ts
+ * import { threadModelFor } from './catalog.js'
+ *
+ * threadModelFor({ entries: [], dropped: [] }, { model: 'codex/a', effort: undefined }) // => undefined
+ * ```
+ * @param catalog - The model list.
+ * @param selection - The current selection.
+ * @returns The model choice, or undefined when the list does not offer the selected entry.
+ */
+export function threadModelFor(catalog: Catalog, selection: Selection): ThreadModel | undefined {
+  const entry = findEntry(catalog, selection.model)
+  if (entry === undefined) return undefined
+  const options: Array<{ readonly id: string; readonly value: string | boolean }> = []
+  if (entry.effort !== undefined) options.push({ id: entry.effort.optionId, value: selection.effort ?? entry.effort.current })
+  if (entry.toggle !== undefined) options.push({ id: entry.toggle, value: true })
+  return { instanceId: entry.providerInstanceId, model: entry.modelId, options }
+}
+
+/**
+ * Reads the option values of a thread's model, whichever form T3 sent them in.
+ *
+ * @param options - The options as an array of pairs, a record, or nothing.
+ * @returns The values by option id.
+ */
+function optionMap(options: ReadonlyArray<{ readonly id: string; readonly value: unknown }> | Readonly<Record<string, unknown>> | null | undefined): ReadonlyMap<string, unknown> {
+  const values = new Map<string, unknown>()
+  if (options === null || options === undefined) return values
+  if (Array.isArray(options)) {
+    for (const option of options as ReadonlyArray<{ readonly id: string; readonly value: unknown }>) values.set(option.id, option.value)
+    return values
+  }
+  for (const [id, value] of Object.entries(options)) values.set(id, value)
+  return values
+}
+
+/**
+ * Finds the selection that matches a thread's current model, so a resumed
+ * session shows what the thread runs on. A toggle entry is chosen when its
+ * option is switched on; the effort is kept when the entry offers it.
+ *
+ * @example
+ * ```ts
+ * import { selectionForThreadModel } from './catalog.js'
+ *
+ * selectionForThreadModel({ entries: [], dropped: [] }, { instanceId: 'codex', model: 'a' }) // => undefined
+ * ```
+ * @param catalog - The model list.
+ * @param model - The thread's model as T3 reads it back.
+ * @param model.instanceId - The provider instance.
+ * @param model.model - The model id.
+ * @param model.options - The option values, as pairs or a record.
+ * @returns The selection, or undefined when the list does not offer that model.
+ */
+export function selectionForThreadModel(
+  catalog: Catalog,
+  model: {
+    readonly instanceId: string
+    readonly model: string
+    readonly options?: ReadonlyArray<{ readonly id: string; readonly value: unknown }> | Readonly<Record<string, unknown>> | null | undefined
+  },
+): Selection | undefined {
+  const values = optionMap(model.options)
+  let chosen: CatalogEntry | undefined
+  for (const entry of catalog.entries) {
+    if (entry.providerInstanceId !== model.instanceId || entry.modelId !== model.model) continue
+    if (entry.toggle === undefined) chosen ??= entry
+    else if (values.get(entry.toggle) === true) {
+      chosen = entry
+      break
+    }
+  }
+  if (chosen === undefined) return undefined
+  if (chosen.effort === undefined) return { model: chosen.value, effort: undefined }
+  const raw = values.get(chosen.effort.optionId)
+  const effort = typeof raw === 'string' ? matchEffort(chosen.effort, raw) : undefined
+  return { model: chosen.value, effort: effort ?? chosen.effort.current }
+}
