@@ -19,7 +19,7 @@ import { randomUUID } from 'node:crypto'
 import { applyConfigChange, buildCatalog, type Catalog, configOptions, discoveryConfigOptions, initialSelection, type Selection } from '../catalog.js'
 import { modelsMode } from '../environment.js'
 import { InputEnded, type McpCallFailed, T3NotRunning, type T3Unavailable } from '../errors.js'
-import { REVOKE_LIMIT } from '../sign-in.js'
+import { GRANT_LIMIT, REVOKE_LIMIT } from '../sign-in.js'
 import { T3Client, type T3ClientShape } from '../t3-client.js'
 import { CLIENT_NAME, VERSION } from '../version.js'
 import { classifySessionNew } from './classify.js'
@@ -32,11 +32,12 @@ const NO_SESSIONS_YET = 'This build does not run sessions yet.'
 const PROBE_LIMIT = Duration.seconds(15)
 
 /**
- * The longest the sign-in and model read may take. A failure closes the
- * session scope, and its revocation takes at most {@link REVOKE_LIMIT}, so the
- * answer always comes within {@link PROBE_LIMIT}.
+ * The longest the sign-in and model read may take. When it passes during the
+ * token step, the sign-in still waits up to {@link GRANT_LIMIT} for T3's
+ * answer, so the token can be revoked; a revocation takes at most
+ * {@link REVOKE_LIMIT}. So the answer always comes within {@link PROBE_LIMIT}.
  */
-const LOAD_LIMIT = Duration.subtract(PROBE_LIMIT, REVOKE_LIMIT)
+const LOAD_LIMIT = Duration.subtract(Duration.subtract(PROBE_LIMIT, REVOKE_LIMIT), GRANT_LIMIT)
 
 /**
  * The services the agent needs: only the T3 Code client.
@@ -205,8 +206,11 @@ function discoveryFailure(error: T3Unavailable | McpCallFailed | InputEnded): Re
 /**
  * Answers model discovery: signs in, reads the models and keeps the sign-in
  * open until `session/close` or the end of input, when it is revoked. A
- * failure, the time limit or the end of input closes the scope at once,
- * revoking any token, and the answer comes within {@link PROBE_LIMIT}.
+ * failure, the time limit or the end of input stops the discovery at once and
+ * closes the scope, revoking any token. The one wait is for a token request
+ * already sent: T3 may have issued that token, so its answer is awaited, for
+ * up to {@link GRANT_LIMIT}, and the token revoked. The answer comes within
+ * {@link PROBE_LIMIT}.
  *
  * @param state - The agent state.
  * @returns The reply.
@@ -407,7 +411,9 @@ function handleMessage(state: AgentState, message: Incoming, write: (line: strin
  * ignored; messages are handled one at a time, in order. The input is read
  * apart from the handling, so its end is noticed at once: a model discovery
  * still in progress stops and revokes its sign-in straight away, rather than
- * after T3 answers, because the worker kills the process soon after.
+ * after T3 lists the models, because the worker kills the process soon after.
+ * Only a token request already sent is let finish, for up to
+ * {@link GRANT_LIMIT}, so that its token can be revoked too.
  *
  * @example
  * ```ts

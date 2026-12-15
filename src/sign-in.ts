@@ -16,7 +16,7 @@
 
 import { FileSystem, HttpClient, HttpClientRequest, HttpClientResponse } from '@effect/platform'
 import type { CommandExecutor } from '@effect/platform/CommandExecutor'
-import { Duration, Effect, Redacted, Schema, type Scope } from 'effect'
+import { Duration, Effect, Fiber, Redacted, Schema, type Scope } from 'effect'
 import { createHash, randomBytes } from 'node:crypto'
 import { SignInRefused, T3NotRunning, type T3Unavailable } from './errors.js'
 import type { T3Server } from './locator.js'
@@ -36,6 +36,27 @@ import { CLIENT_NAME } from './version.js'
  * ```
  */
 export const REVOKE_LIMIT: Duration.Duration = Duration.seconds(3)
+
+/**
+ * The longest a stopped sign-in waits for a token request it has already
+ * sent. T3 may issue the token as soon as the request arrives, so stopping
+ * does not cut the request off: the sign-in waits this long for the answer and
+ * revokes the token before it stops. If T3 answers later still, the token is
+ * revoked in the background when the answer comes. Kept short, because T3
+ * answers on a loopback address, so that stopping stays quick.
+ *
+ * @example
+ * ```ts
+ * import { Duration } from 'effect'
+ * import { GRANT_LIMIT } from './sign-in.js'
+ *
+ * Duration.toSeconds(GRANT_LIMIT) // => 3
+ * ```
+ */
+export const GRANT_LIMIT: Duration.Duration = Duration.seconds(3)
+
+/** The longest T3 may take to answer any one sign-in step. */
+const STEP_LIMIT: Duration.Duration = Duration.seconds(10)
 
 /** The redirect address the authorisation code is issued to. Nothing listens there: the code is read from T3's answer. */
 const REDIRECT_URI = 'http://127.0.0.1/callback'
@@ -107,13 +128,13 @@ function exchange<A, I>(
     },
   ).pipe(
     Effect.timeoutFail({
-      duration: '10 seconds',
+      duration: STEP_LIMIT,
       /**
        * Reports a step that took too long.
        *
        * @returns The failure shown to the user.
        */
-      onTimeout: () => new T3NotRunning({ message: 'T3 Code did not answer the ' + step + ' step within 10 seconds.' }),
+      onTimeout: () => new T3NotRunning({ message: 'T3 Code did not answer the ' + step + ' step within ' + String(Duration.toSeconds(STEP_LIMIT)) + ' seconds.' }),
     }),
     Effect.catchTags({
       /**
@@ -202,19 +223,19 @@ function authorisationCode(redirectTo: string): string | undefined {
 }
 
 /**
- * Signs in without a browser: registers a client, mints a pairing code with
- * `t3`, approves the client with it (PKCE S256), then exchanges the
- * authorisation code for a bearer token.
+ * Approves a new client without a browser: registers it, mints a pairing code
+ * with `t3` and approves the client with it (PKCE S256). No token exists yet,
+ * so this part may be stopped at any point.
  *
  * @param server - The trusted T3 server.
- * @returns The bearer token, redacted.
+ * @returns The token request that exchanges the authorisation code.
  */
-function acquireToken(server: T3Server): Effect.Effect<Redacted.Redacted<string>, T3Unavailable, HttpClient.HttpClient | FileSystem.FileSystem | CommandExecutor> {
+function approveClient(server: T3Server): Effect.Effect<HttpClientRequest.HttpClientRequest, T3Unavailable, HttpClient.HttpClient | FileSystem.FileSystem | CommandExecutor> {
   return Effect.gen(
     /**
-     * Runs the four sign-in steps in order.
+     * Runs the register, pairing and decision steps in order.
      *
-     * @returns The bearer token.
+     * @returns The token request.
      */
     function* () {
       const registration = yield* exchange(
@@ -243,18 +264,13 @@ function acquireToken(server: T3Server): Effect.Effect<Redacted.Redacted<string>
       if (authorisation === undefined) {
         return yield* new SignInRefused({ step: 'decision', message: 'T3 Code did not issue an authorisation code.' })
       }
-      const grant = yield* exchange(
-        'token',
-        formPost(server.origin + '/oauth/mcp/token', {
-          grant_type: 'authorization_code',
-          code: authorisation,
-          redirect_uri: REDIRECT_URI,
-          client_id: registration.client_id,
-          code_verifier: pkce.verifier,
-        }),
-        TokenGrant,
-      )
-      return Redacted.make(grant.access_token)
+      return formPost(server.origin + '/oauth/mcp/token', {
+        grant_type: 'authorization_code',
+        code: authorisation,
+        redirect_uri: REDIRECT_URI,
+        client_id: registration.client_id,
+        code_verifier: pkce.verifier,
+      })
     },
   )
 }
@@ -308,20 +324,75 @@ export function revokeToken(session: T3Session): Effect.Effect<void, never, Http
 export function signIn(
   server: T3Server,
 ): Effect.Effect<T3Session, T3Unavailable, Scope.Scope | HttpClient.HttpClient | FileSystem.FileSystem | CommandExecutor> {
-  // The sign-in steps stay interruptible so a caller's time limit can stop
-  // them; once a token exists, its revocation is registered before anything
-  // else can interrupt.
+  // The steps before the token request stay interruptible so a caller's time
+  // limit can stop them. Once the token request is sent, T3 may already have
+  // issued the token, so the request is never cut off from outside: it runs in
+  // a daemon fiber, bounded only by its own step limit, because Effect passes
+  // an interruption on to a fiber's children even while the fiber itself
+  // cannot be interrupted. Waiting for its answer can be interrupted; the
+  // token, if one comes, is then revoked by settleAbandoned. Otherwise the
+  // revocation is registered before anything else can interrupt.
   return Effect.acquireRelease(
-    Effect.map(
-      Effect.interruptible(acquireToken(server)),
+    Effect.gen(
       /**
-       * Pairs the token with the origin it is valid for.
+       * Approves the client, then exchanges the authorisation code for a token.
        *
-       * @param token - The bearer token.
        * @returns The session.
        */
-      (token): T3Session => ({ origin: server.origin, token }),
+      function* () {
+        const tokenRequest = yield* Effect.interruptible(approveClient(server))
+        const exchanging = yield* Effect.forkDaemon(Effect.interruptible(exchange('token', tokenRequest, TokenGrant)))
+        const grant = yield* Effect.interruptible(Fiber.join(exchanging)).pipe(
+          Effect.onInterrupt(
+            /**
+             * Revokes the token of a sign-in stopped while T3 answered the token step.
+             *
+             * @returns An effect that settles the abandoned token step.
+             */
+            () => settleAbandoned(server.origin, exchanging),
+          ),
+        )
+        return { origin: server.origin, token: Redacted.make(grant.access_token) }
+      },
     ),
     revokeToken,
+  )
+}
+
+/**
+ * Settles a token step whose sign-in was stopped: waits up to
+ * {@link GRANT_LIMIT} for T3's answer and revokes the token it carries. If T3
+ * has still not answered, a background fiber waits for the answer, which the
+ * step limit bounds, and revokes the token then, so a token T3 issued late is
+ * not left valid.
+ *
+ * @param origin - The origin the token is valid for.
+ * @param exchanging - The fiber running the token step.
+ * @returns An effect that completes once the token is revoked, the step failed or {@link GRANT_LIMIT} passed.
+ */
+function settleAbandoned(
+  origin: string,
+  exchanging: Fiber.Fiber<Schema.Schema.Type<typeof TokenGrant>, SignInRefused | T3NotRunning>,
+): Effect.Effect<void, never, HttpClient.HttpClient> {
+  /**
+   * Revokes the token of a token step's answer.
+   *
+   * @param grant - The token step's answer.
+   * @returns An effect that revokes the token.
+   */
+  const revokeGrant = (grant: Schema.Schema.Type<typeof TokenGrant>): Effect.Effect<void, never, HttpClient.HttpClient> =>
+    revokeToken({ origin, token: Redacted.make(grant.access_token) })
+  return Effect.interruptible(Fiber.join(exchanging)).pipe(
+    Effect.timeout(GRANT_LIMIT),
+    Effect.flatMap(revokeGrant),
+    Effect.catchTag('TimeoutException',
+      /**
+       * Leaves the revocation to a background fiber once T3 answers.
+       *
+       * @returns An effect that starts that fiber.
+       */
+      () => Effect.asVoid(Effect.forkDaemon(Effect.ignore(Effect.flatMap(Fiber.join(exchanging), revokeGrant)))),
+    ),
+    Effect.ignore,
   )
 }

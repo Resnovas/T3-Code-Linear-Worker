@@ -29,7 +29,41 @@ const optionalVariable = (name: string): Effect.Effect<Option.Option<string>> =>
   Config.option(Config.nonEmptyString(name)).pipe(Effect.orElseSucceed(Option.none))
 
 /**
- * The user's home folder: `HOME`, then `USERPROFILE`, then what Node reports.
+ * The user's home folder on one platform, found the way Node's `os.homedir()`
+ * finds it, which is what T3 Code and Linear's worker use: `USERPROFILE`
+ * first on Windows, `HOME` first elsewhere, then the other variable, then
+ * what Node reports. On Windows a `HOME` set by a Unix-style shell can point
+ * somewhere else, so it only counts when `USERPROFILE` is missing.
+ *
+ * @example
+ * ```ts
+ * import { Effect } from 'effect'
+ * import { homeDirectoryFor } from './environment.js'
+ *
+ * const home = Effect.runSync(homeDirectoryFor('win32'))
+ * ```
+ * @param platform - The operating system, as `process.platform` names it.
+ * @returns The home folder.
+ */
+export function homeDirectoryFor(platform: NodeJS.Platform): Effect.Effect<string> {
+  const [first, second] = platform === 'win32' ? (['USERPROFILE', 'HOME'] as const) : (['HOME', 'USERPROFILE'] as const)
+  return Effect.gen(
+    /**
+     * Picks the first home folder that is set.
+     *
+     * @returns The home folder.
+     */
+    function* () {
+      const preferred = yield* optionalVariable(first)
+      if (Option.isSome(preferred)) return preferred.value
+      const other = yield* optionalVariable(second)
+      return Option.isSome(other) ? other.value : homedir()
+    },
+  )
+}
+
+/**
+ * The user's home folder on this platform; see {@link homeDirectoryFor}.
  * Tests replace the variables through a config provider.
  *
  * @example
@@ -40,19 +74,7 @@ const optionalVariable = (name: string): Effect.Effect<Option.Option<string>> =>
  * const home = Effect.runSync(homeDirectory)
  * ```
  */
-export const homeDirectory: Effect.Effect<string> = Effect.gen(
-  /**
-   * Picks the first home folder that is set.
-   *
-   * @returns The home folder.
-   */
-  function* () {
-    const home = yield* optionalVariable('HOME')
-    if (Option.isSome(home)) return home.value
-    const profile = yield* optionalVariable('USERPROFILE')
-    return Option.isSome(profile) ? profile.value : homedir()
-  },
-)
+export const homeDirectory: Effect.Effect<string> = homeDirectoryFor(process.platform)
 
 /**
  * T3 Code's home folder: `T3CODE_HOME` when set, otherwise `.t3` in the user's

@@ -16,7 +16,7 @@
 
 import { FileSystem } from '@effect/platform'
 import { Effect, Option, Schema } from 'effect'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import { homeDirectory } from './environment.js'
 import { SettingsUnreadable } from './errors.js'
 
@@ -93,60 +93,113 @@ export const readWorkerSettings: Effect.Effect<Option.Option<WorkerSettings>, Se
 )
 
 /**
- * Expands a leading `~/` the way the worker does, then resolves the path.
+ * Turns a folder into the form two folders are compared in on one platform:
+ * resolved to an absolute path, and on Windows, whose file names ignore case,
+ * lower-cased, so `c:\\Users\\a` and `C:\\users\\A` are the same folder.
  *
- * @param path - A path from the settings file.
- * @param home - The user's home folder.
- * @returns The absolute path.
+ * @param folder - The folder to compare.
+ * @param platform - The operating system, as `process.platform` names it.
+ * @returns The comparable form.
  */
-function expandHome(path: string, home: string): string {
-  if (path === '~') return home
-  return resolve(path.startsWith('~/') ? join(home, path.slice(2)) : path)
+function comparable(folder: string, platform: NodeJS.Platform): string {
+  return platform === 'win32' ? win32.resolve(folder).toLowerCase() : posix.resolve(folder)
+}
+
+/**
+ * Expands a leading `~` the way the worker does, then resolves the path. On
+ * Windows `~\\` counts as well as `~/`, because both are path separators there.
+ *
+ * @param entry - A path from the settings file.
+ * @param home - The user's home folder.
+ * @param platform - The operating system, as `process.platform` names it.
+ * @returns The comparable form of the absolute path.
+ */
+function expandHome(entry: string, home: string, platform: NodeJS.Platform): string {
+  const path = platform === 'win32' ? win32 : posix
+  if (entry === '~') return comparable(home, platform)
+  const underHome = entry.startsWith('~/') || (platform === 'win32' && entry.startsWith('~\\'))
+  return comparable(underHome ? path.join(home, entry.slice(2)) : entry, platform)
 }
 
 /**
  * Lists the T3 project folders the worker cannot create worktrees for: those
  * that are neither a known checkout nor a direct child of a known folder.
+ * Both sides are resolved, and compared without regard to case on Windows.
  *
  * @example
  * ```ts
  * import { missingCheckouts } from './worker-settings.js'
  *
  * missingCheckouts(['/h/src/a', '/h/other/b'], ['~/src'], '/h') // => ['/h/other/b']
+ * missingCheckouts(['C:\\Users\\a\\src\\x'], ['~\\SRC'], 'c:\\users\\A', 'win32') // => []
  * ```
  * @param projectFolders - The workspace folder of each T3 project.
  * @param knownCheckouts - The worker's `vcs.knownCheckouts` entries.
- * @param home - The user's home folder, for `~/` entries.
+ * @param home - The user's home folder, for `~` entries.
+ * @param platform - The operating system whose path rules apply; this one by default.
  * @returns The project folders not covered, in their original order.
  */
-export function missingCheckouts(projectFolders: ReadonlyArray<string>, knownCheckouts: ReadonlyArray<string>, home: string): ReadonlyArray<string> {
+export function missingCheckouts(
+  projectFolders: ReadonlyArray<string>,
+  knownCheckouts: ReadonlyArray<string>,
+  home: string,
+  platform: NodeJS.Platform = process.platform,
+): ReadonlyArray<string> {
+  const path = platform === 'win32' ? win32 : posix
   const known = new Set<string>()
-  for (const entry of knownCheckouts) known.add(expandHome(entry, home))
+  for (const entry of knownCheckouts) known.add(expandHome(entry, home, platform))
   const missing: Array<string> = []
   for (const folder of projectFolders) {
-    const absolute = resolve(folder)
-    if (!known.has(absolute) && !known.has(dirname(absolute))) missing.push(folder)
+    const absolute = path.resolve(folder)
+    if (!known.has(comparable(absolute, platform)) && !known.has(comparable(path.dirname(absolute), platform))) missing.push(folder)
   }
   return missing
 }
 
 /**
+ * A Windows path that names its drive or server: `C:\\x`, `C:/x`, `\\\\server\\x`
+ * or `//server/x`. A path such as `\\x` or `/x` counts as absolute to Node on
+ * Windows, but it lies on the current drive of whichever process starts it.
+ */
+const WINDOWS_FULL_PATH = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/
+
+/**
+ * Tells whether a path is absolute on one platform. On Windows it must also
+ * name its drive or server, because the worker may start the program with
+ * another current drive.
+ *
+ * @param path - The path to check.
+ * @param platform - The operating system, as `process.platform` names it.
+ * @returns True when the path does not depend on the current folder or drive.
+ */
+function isFullPath(path: string, platform: NodeJS.Platform): boolean {
+  return platform === 'win32' ? WINDOWS_FULL_PATH.test(path) : posix.isAbsolute(path)
+}
+
+/**
  * Tells whether the `t3` target starts this program by absolute paths, which
  * the worker needs because it does not start agents through a login shell.
+ * On Windows each path must also name its drive or server.
  *
  * @example
  * ```ts
  * import { usesAbsolutePaths } from './worker-settings.js'
  *
- * usesAbsolutePaths({ executable: '/usr/bin/node', args: ['/opt/worker/dist/bin.js'] }) // => true
- * usesAbsolutePaths({ executable: 'node', args: ['dist/bin.js'] }) // => false
+ * usesAbsolutePaths({ executable: '/usr/bin/node', args: ['/opt/worker/dist/bin.js'] }, 'linux') // => true
+ * usesAbsolutePaths({ executable: 'node', args: ['dist/bin.js'] }, 'linux') // => false
+ * usesAbsolutePaths({ executable: '/usr/bin/node', args: ['/opt/worker/dist/bin.js'] }, 'win32') // => false
+ * usesAbsolutePaths({ executable: 'C:\\node\\node.exe', args: ['C:\\worker\\dist\\bin.js'] }, 'win32') // => true
  * ```
  * @param target - The `t3` target from the worker's settings.
  * @param target.executable - The program the worker starts.
  * @param target.args - The program's arguments; the first is this program's script.
+ * @param platform - The operating system whose path rules apply; this one by default.
  * @returns True when the executable and the script are both absolute.
  */
-export function usesAbsolutePaths(target: { readonly executable?: string | undefined; readonly args?: ReadonlyArray<string> | undefined }): boolean {
+export function usesAbsolutePaths(
+  target: { readonly executable?: string | undefined; readonly args?: ReadonlyArray<string> | undefined },
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   const script = target.args?.[0]
-  return target.executable !== undefined && isAbsolute(target.executable) && script !== undefined && isAbsolute(script)
+  return target.executable !== undefined && isFullPath(target.executable, platform) && script !== undefined && isFullPath(script, platform)
 }

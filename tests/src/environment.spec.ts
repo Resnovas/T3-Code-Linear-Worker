@@ -18,16 +18,26 @@ import { describe, expect, it } from '@effect/vitest'
 import { ConfigProvider, Effect, Option } from 'effect'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { homeDirectory, modelsMode, searchPath, t3BinaryOverride, t3HomeDirectory } from '../../src/environment.js'
+import { homeDirectory, homeDirectoryFor, modelsMode, searchPath, t3BinaryOverride, t3HomeDirectory } from '../../src/environment.js'
 
 const withVariables = (entries: ReadonlyArray<readonly [string, string]>) => Effect.withConfigProvider(ConfigProvider.fromMap(new Map(entries)))
 
 describe('environment', () => {
-  it.effect('finds the home folder from HOME, then USERPROFILE, then the system', () =>
+  it.effect('finds the home folder from whichever home variable is set, then the system', () =>
     Effect.gen(function* () {
       expect(yield* homeDirectory.pipe(withVariables([['HOME', '/synthetic/home']]))).toBe('/synthetic/home')
       expect(yield* homeDirectory.pipe(withVariables([['USERPROFILE', 'C:\\Users\\synthetic']]))).toBe('C:\\Users\\synthetic')
       expect(yield* homeDirectory.pipe(withVariables([]))).toBe(homedir())
+    }))
+
+  it.effect('prefers USERPROFILE on Windows and HOME elsewhere, as Node does', () =>
+    Effect.gen(function* () {
+      const both = withVariables([['HOME', '/synthetic/home'], ['USERPROFILE', 'C:\\Users\\synthetic']])
+      expect(yield* homeDirectoryFor('win32').pipe(both)).toBe('C:\\Users\\synthetic')
+      expect(yield* homeDirectoryFor('linux').pipe(both)).toBe('/synthetic/home')
+      expect(yield* homeDirectoryFor('darwin').pipe(both)).toBe('/synthetic/home')
+      expect(yield* homeDirectoryFor('win32').pipe(withVariables([['HOME', '/synthetic/home']]))).toBe('/synthetic/home')
+      expect(yield* homeDirectoryFor('win32').pipe(withVariables([]))).toBe(homedir())
     }))
 
   it.effect('uses T3CODE_HOME when set and ~/.t3 otherwise', () =>

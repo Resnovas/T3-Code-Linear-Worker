@@ -15,7 +15,7 @@
  */
 
 import { describe, expect, it } from '@effect/vitest'
-import { ConfigProvider, Effect, Exit } from 'effect'
+import { ConfigProvider, Effect } from 'effect'
 import { spawnSync } from 'node:child_process'
 import { utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -137,8 +137,14 @@ describe('locateT3', () => {
   it.scoped('uses ~/.t3 when T3CODE_HOME is not set', () =>
     Effect.gen(function* () {
       const homes = yield* makeEmptyHomes()
-      const exit = yield* Effect.exit(locateT3.pipe(Effect.withConfigProvider(ConfigProvider.fromMap(new Map([['HOME', homes.home]])))))
-      expect(Exit.isFailure(exit)).toBe(true)
-      expect(JSON.stringify(exit)).toContain(join(homes.home, '.t3', 'userdata', 'server-runtime.json'))
+      // Sets only the variable this platform reads first, as os.homedir()
+      // does: USERPROFILE on Windows, HOME elsewhere. The order itself is
+      // tested for every platform in environment.spec.ts.
+      const variables = new Map([[process.platform === 'win32' ? 'USERPROFILE' : 'HOME', homes.home]])
+      const error = yield* Effect.flip(locateT3.pipe(Effect.withConfigProvider(ConfigProvider.fromMap(variables))))
+      expect(error).toStrictEqual(expect.objectContaining({
+        _tag: 'T3NotRunning',
+        message: 'T3 Code is not running: it has not written ' + join(homes.home, '.t3', 'userdata', 'server-runtime.json') + '.',
+      }))
     }).pipe(Effect.provide(platform)))
 })

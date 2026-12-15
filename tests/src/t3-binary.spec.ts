@@ -15,11 +15,11 @@
  */
 
 import { describe, expect, it } from '@effect/vitest'
-import { ConfigProvider, Effect } from 'effect'
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { ConfigProvider, Effect, Either } from 'effect'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { buildInvocation, candidatePaths, childEnvironment, findT3Binary, runT3 } from '../../src/t3-binary.js'
-import { makeEmptyHomes, makeFakeT3 } from '../support/fake-t3.js'
+import { buildInvocation, candidatePaths, childEnvironment, findT3Binary, notFoundMessage, runT3 } from '../../src/t3-binary.js'
+import { makeEmptyHomes, makeFakeT3, T3_LAUNCHER, writeNodeCommand } from '../support/fake-t3.js'
 import { platform } from '../support/platform.js'
 
 const search = { override: '/override/t3', t3Home: '/t3home', home: '/home/someone', pathFolders: ['/usr/bin', '/t3home/bin'] }
@@ -48,18 +48,37 @@ describe('candidatePaths', () => {
 })
 
 describe('buildInvocation', () => {
-  it('runs a Windows .cmd through the command interpreter with quoted arguments', () => {
-    expect(buildInvocation('win32', 'C:\\Program Files\\T3\\t3.cmd', ['auth', 'pairing', '5"m'])).toStrictEqual({
-      command: '"C:\\Program Files\\T3\\t3.cmd"',
-      args: ['"auth"', '"pairing"', '"5m"'],
+  it('runs a Windows .cmd through the command interpreter as one quoted command line', () => {
+    expect(buildInvocation('win32', 'C:\\Program Files\\T3\\t3.cmd', ['auth', 'pairing', '5m'])).toStrictEqual(Either.right({
+      command: '"C:\\Program Files\\T3\\t3.cmd" "auth" "pairing" "5m"',
+      args: [],
       shell: true,
+    }))
+    expect(buildInvocation('win32', 'C:\\T3\\T3.BAT', [])).toStrictEqual(Either.right({ command: '"C:\\T3\\T3.BAT"', args: [], shell: true }))
+  })
+
+  it('refuses a command line the interpreter would expand or split, even inside quotes', () => {
+    const refusal = (binary: string, args: ReadonlyArray<string>) => {
+      const invocation = buildInvocation('win32', binary, args)
+      return Either.isLeft(invocation) ? invocation.left : undefined
+    }
+    expect(refusal('C:\\%USERNAME%\\t3.cmd', ['auth'])).toMatchObject({
+      _tag: 'T3CommandFailed',
+      message: 'The t3 command at C:\\%USERNAME%\\t3.cmd cannot be run safely through the Windows command interpreter, because its path holds %, a quote or a line break; set T3_LINEAR_T3_BIN to a path without them.',
     })
-    expect(buildInvocation('win32', 'C:\\T3\\T3.BAT', [])).toMatchObject({ shell: true })
+    expect(refusal('C:\\T3\\t3.cmd', ['5"m'])).toMatchObject({
+      _tag: 'T3CommandFailed',
+      message: 'Internal error: the argument "5\\"m" for the t3 command cannot be passed safely through the Windows command interpreter, because it holds %, a quote or a line break.',
+    })
+    expect(refusal('C:\\T3\\t3.bat', ['a\r\nb'])).toMatchObject({
+      _tag: 'T3CommandFailed',
+      message: 'Internal error: the argument "a\\r\\nb" for the t3 command cannot be passed safely through the Windows command interpreter, because it holds %, a quote or a line break.',
+    })
   })
 
   it('runs everything else directly', () => {
-    expect(buildInvocation('win32', 'C:\\T3\\t3.exe', ['a b'])).toStrictEqual({ command: 'C:\\T3\\t3.exe', args: ['a b'], shell: false })
-    expect(buildInvocation('linux', '/usr/bin/t3.cmd', ['x'])).toStrictEqual({ command: '/usr/bin/t3.cmd', args: ['x'], shell: false })
+    expect(buildInvocation('win32', 'C:\\T3\\t3.exe', ['a b'])).toStrictEqual(Either.right({ command: 'C:\\T3\\t3.exe', args: ['a b'], shell: false }))
+    expect(buildInvocation('linux', '/usr/bin/t3.cmd', ['x%'])).toStrictEqual(Either.right({ command: '/usr/bin/t3.cmd', args: ['x%'], shell: false }))
   })
 })
 
@@ -80,13 +99,14 @@ describe('findT3Binary', () => {
   it.scoped('finds the command in T3 home first', () =>
     Effect.gen(function* () {
       const fake = yield* makeFakeT3()
-      expect(yield* findT3Binary.pipe(Effect.withConfigProvider(fake.config))).toBe(join(fake.t3Home, 'bin', 't3'))
+      expect(fake.binary).toBe(join(fake.t3Home, 'bin', T3_LAUNCHER))
+      expect(yield* findT3Binary.pipe(Effect.withConfigProvider(fake.config))).toBe(fake.binary)
     }).pipe(Effect.provide(platform)))
 
   it.scoped('prefers T3_LINEAR_T3_BIN and skips folders', () =>
     Effect.gen(function* () {
       const homes = yield* makeEmptyHomes()
-      const custom = join(homes.home, 'tools', 't3')
+      const custom = join(homes.home, 'tools', T3_LAUNCHER)
       mkdirSync(join(homes.home, 'tools', 'folder-not-file'), { recursive: true })
       writeFileSync(custom, '')
       const config = ConfigProvider.fromMap(new Map([
@@ -99,6 +119,11 @@ describe('findT3Binary', () => {
       expect(yield* findT3Binary.pipe(Effect.withConfigProvider(onPath))).toBe(custom)
     }).pipe(Effect.provide(platform)))
 
+  it('names the files it looked for on Windows when the command is missing', () => {
+    expect(notFoundMessage('win32', ['C:\\t3\\bin'])).toBe('The t3 command was not found in C:\\t3\\bin or on PATH (looked for t3.exe, t3.cmd and t3.bat); set T3_LINEAR_T3_BIN to its full path.')
+    expect(notFoundMessage('linux', ['/t3/bin', '/home/someone/.local/bin'])).toBe('The t3 command was not found in /t3/bin, /home/someone/.local/bin or on PATH; set T3_LINEAR_T3_BIN to its full path.')
+  })
+
   it.scoped('names the folders it searched when the command is missing', () =>
     Effect.gen(function* () {
       const homes = yield* makeEmptyHomes()
@@ -110,10 +135,12 @@ describe('findT3Binary', () => {
 })
 
 describe('runT3', () => {
-  it.scoped('returns what the command prints', () =>
+  // Live clock: a run that fails is retried after a real delay, so a command
+  // that cannot start reports its error instead of waiting on the test clock.
+  it.scopedLive('returns what the command prints', () =>
     Effect.gen(function* () {
       const fake = yield* makeFakeT3()
-      const output = yield* runT3(join(fake.t3Home, 'bin', 't3'), ['auth', 'pairing', 'create', '--json', '--ttl', '5m'])
+      const output = yield* runT3(fake.binary, ['auth', 'pairing', 'create', '--json', '--ttl', '5m'])
       expect(JSON.parse(output)).toMatchObject({ credential: 'synthetic-pairing-code' })
     }).pipe(Effect.provide(platform)))
 
@@ -121,9 +148,7 @@ describe('runT3', () => {
     Effect.gen(function* () {
       const homes = yield* makeEmptyHomes()
       const counter = join(homes.home, 'runs')
-      const script = join(homes.home, 't3')
-      writeFileSync(script, `#!/usr/bin/env node\nrequire('node:fs').appendFileSync(${JSON.stringify(counter)}, 'x')\nprocess.exit(3)\n`)
-      chmodSync(script, 0o755)
+      const script = writeNodeCommand(homes.home, 't3', `require('node:fs').appendFileSync(${JSON.stringify(counter)}, 'x')\nprocess.exit(3)\n`)
       const error = yield* Effect.flip(runT3(script, []))
       expect(error.message).toBe('The t3 command exited with code 3.')
       expect(readFileSync(counter, 'utf8')).toBe('xx')

@@ -17,7 +17,7 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { doctorReport } from '../../src/doctor.js'
 import { makeEmptyHomes, makeFakeT3 } from '../support/fake-t3.js'
 import { platform } from '../support/platform.js'
@@ -39,7 +39,8 @@ describe('doctorReport', () => {
     Effect.gen(function* () {
       const fake = yield* makeFakeT3()
       writeWorkerConfig(fake.home, {
-        targets: { t3: { enabled: true, backend: 'acp', executable: '/usr/bin/node', args: ['/opt/t3-linear-worker/dist/bin.js'] } },
+        // Full paths on this platform: on Windows they must name a drive.
+        targets: { t3: { enabled: true, backend: 'acp', executable: process.execPath, args: [resolve('/opt/t3-linear-worker/dist/bin.js')] } },
         vcs: { knownCheckouts: ['/synthetic/src'] },
       })
       writeT3Settings(fake.t3Home, {
@@ -57,7 +58,7 @@ describe('doctorReport', () => {
       expect(report.failures).toBe(0)
       expect(text).toContain('OK T3 Code is running (process ' + String(process.pid) + ').')
       expect(text).toContain('OK Its origin ' + fake.origin + ' is a loopback address.')
-      expect(text).toContain('OK The t3 command is at ' + join(fake.t3Home, 'bin', 't3') + '.')
+      expect(text).toContain('OK The t3 command is at ' + fake.binary + '.')
       expect(text).toContain('OK Signed in to T3 Code with a one-time pairing code.')
       expect(text).toContain('OK The sign-in token was revoked; T3 Code now refuses it.')
       expect(text).toContain('OK Linear would be offered 5 model entries (T3_LINEAR_MODELS=favorites):')

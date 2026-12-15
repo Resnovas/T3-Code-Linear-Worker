@@ -18,9 +18,9 @@ import { describe, expect, it } from '@effect/vitest'
 import { type ConfigProvider, Duration, Effect, Fiber, Layer, Option, Queue, Stream } from 'effect'
 import { runAgent } from '../../../src/acp/agent.js'
 import { T3NotRunning } from '../../../src/errors.js'
-import { REVOKE_LIMIT } from '../../../src/sign-in.js'
+import { GRANT_LIMIT, REVOKE_LIMIT } from '../../../src/sign-in.js'
 import { T3Client } from '../../../src/t3-client.js'
-import { type FakeT3, makeEmptyHomes, makeFakeT3 } from '../../support/fake-t3.js'
+import { type FakeT3, makeEmptyHomes, makeFakeT3, makeGate } from '../../support/fake-t3.js'
 import { platform } from '../../support/platform.js'
 
 /** Phrases the Linear worker reads as "signed out"; the agent must never send them. */
@@ -224,9 +224,16 @@ describe('ACP agent', () => {
       for (const message of [initialize(1, discoveryCapabilities), sessionNew(2)]) Queue.unsafeOffer(queue, Option.some(JSON.stringify(message) + '\n'))
       const input = Stream.fromQueue(queue).pipe(Stream.takeWhile(Option.isSome), Stream.map((line) => line.value))
       const agent = yield* Effect.fork(runAgent(input, (line) => Effect.sync(() => void answers.push(JSON.parse(line) as Answer))).pipe(Effect.withConfigProvider(fake.config)))
+      // Mid-way means signed in and waiting for T3's model list: the first MCP
+      // request has arrived, so the agent holds the token. (Stopping during the
+      // token step itself is covered in sign-in.spec.ts.)
+      // Stops waiting if the discovery has already answered, so an early
+      // failure shows the agent's answer instead of a test timeout.
       yield* Effect.promise(async () => {
-        while (fake.issuedTokens.length === 0) await new Promise((resolve) => setTimeout(resolve, 10))
+        while (!fake.requests.some((request) => request.path === '/mcp') && answers.length < 2) await new Promise((resolve) => setTimeout(resolve, 10))
       })
+      expect(answers).toHaveLength(1)
+      expect(fake.issuedTokens).toHaveLength(1)
       const ended = Date.now()
       Queue.unsafeOffer(queue, Option.none())
       yield* Fiber.join(agent)
@@ -236,6 +243,43 @@ describe('ACP agent', () => {
       expect(revoke).toBeDefined()
       expect((revoke?.at ?? Number.POSITIVE_INFINITY) - ended).toBeLessThan(1000)
       expect(finished - ended).toBeLessThan(1000)
+      expect(fake.liveTokens.size).toBe(0)
+      expect(answers[1]?.error).toStrictEqual({ code: -32603, message: 'Linear\'s worker stopped the agent before T3 Code listed its models.' })
+    }).pipe(Effect.provide(platform)))
+
+  it.scopedLive('revokes the token of a discovery stopped while T3 answers the token step, before answering', () =>
+    Effect.gen(function* () {
+      // T3 has issued the token but holds its answer when standard input ends:
+      // the agent must wait for the answer and revoke the token, not drop it.
+      const gate = makeGate()
+      const fake = yield* makeFakeT3({ tokenGate: gate.promise })
+      const queue = yield* Queue.unbounded<Option.Option<string>>()
+      const answers: Array<Answer> = []
+      let answeredAt = Number.POSITIVE_INFINITY
+      for (const message of [initialize(1, discoveryCapabilities), sessionNew(2)]) Queue.unsafeOffer(queue, Option.some(JSON.stringify(message) + '\n'))
+      const input = Stream.fromQueue(queue).pipe(Stream.takeWhile(Option.isSome), Stream.map((line) => line.value))
+      const write = (line: string) => Effect.sync(() => {
+        const answer = JSON.parse(line) as Answer
+        if (answer.id === 2) answeredAt = Date.now()
+        answers.push(answer)
+      })
+      const agent = yield* Effect.fork(runAgent(input, write).pipe(Effect.withConfigProvider(fake.config)))
+      yield* Effect.promise(async () => {
+        while (fake.issuedTokens.length === 0 && answers.length < 2) await new Promise((resolve) => setTimeout(resolve, 10))
+      })
+      expect(answers).toHaveLength(1)
+      const ended = Date.now()
+      Queue.unsafeOffer(queue, Option.none())
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 100)))
+      expect(answers).toHaveLength(1)
+      gate.open()
+      yield* Fiber.join(agent)
+      const finished = Date.now()
+
+      const revoke = fake.requests.find((request) => request.path === '/oauth/mcp/revoke')
+      expect(revoke).toBeDefined()
+      expect(revoke?.at ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(answeredAt)
+      expect(finished - ended).toBeLessThan(1000 + Duration.toMillis(GRANT_LIMIT))
       expect(fake.liveTokens.size).toBe(0)
       expect(answers[1]?.error).toStrictEqual({ code: -32603, message: 'Linear\'s worker stopped the agent before T3 Code listed its models.' })
     }).pipe(Effect.provide(platform)))

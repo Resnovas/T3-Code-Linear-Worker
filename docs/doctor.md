@@ -64,13 +64,14 @@ What each check does:
 2. **Loopback address.** T3's address must be `127.0.0.1`, `[::1]` or `localhost`. This program
    sends its sign-in only there, and uses `127.0.0.1` in place of `localhost`.
 3. **The t3 command.** Finds T3's `t3` command, which creates the one-time pairing code used to sign
-   in.
+   in. On Windows it looks for `t3.exe`, `t3.cmd` and `t3.bat` in each folder.
 4. **Sign-in.** Signs in to T3 the way a model list request does, then revokes the token and checks
    that T3 refuses it. No token is ever printed.
 5. **Models.** Lists the entries Linear's model picker would get, and any that were left out, with
    the reason. Linear accepts at most 100 entries.
 6. **Worker settings.** Reads `~/.linear/local-coding-worker/config.json`: is there a `t3` target,
-   does it use full paths, and which T3 project folders are missing from `vcs.knownCheckouts`.
+   does it use full paths, and which T3 project folders are missing from `vcs.knownCheckouts`. On
+   Windows, folders are compared without regard to case, and `~\` counts like `~/`.
 7. **Worktree cleanup.** Reads the storage cleanup rules in `<T3 home>/userdata/settings.json`,
    globally and per project, and warns when T3 may remove the worktrees the worker creates.
 
@@ -132,10 +133,11 @@ try them with `doctor`, set them in your shell.
 | `FAIL T3 Code is not running: the process named in its runtime file has exited.` | T3 stopped without removing its runtime file. | Open T3 Code again. |
 | `FAIL T3 Code is not running: the process named in its runtime file started after the file was written, ...` | T3 stopped, and another program now has its process number. | Open T3 Code again. |
 | `FAIL T3 Code listens on ..., which is not a loopback address, ...` | T3's runtime file names an address on another computer. | Run T3 Code on this computer with its default address. |
-| `FAIL The t3 command was not found in ...` | The `t3` command is not where this program looks. | Set `T3_LINEAR_T3_BIN` to the full path of `t3`. |
+| `FAIL The t3 command was not found in ...` | The `t3` command is not where this program looks. On Windows, only `t3.exe`, `t3.cmd` and `t3.bat` count. | Set `T3_LINEAR_T3_BIN` to the full path of `t3`. |
+| `FAIL The t3 command at ... cannot be run safely through the Windows command interpreter, ...` | The path of a `t3.cmd` or `t3.bat` holds `%`, a quote or a line break, which `cmd.exe` would act on. | Set `T3_LINEAR_T3_BIN` to a path without them, or to a `t3.exe`. |
 | `FAIL T3 Code refused the sign-in at the ... step (status ...).` | T3 turned down the pairing code or the client. | Run `doctor` again. If it keeps failing, open an issue with the step and status it names. |
 | `WARNING ... have no t3 target yet` | The worker does not know about this program. | Follow [Add the t3 target to the worker](#add-the-t3-target-to-the-worker). |
-| `FAIL The t3 target must give absolute paths ...` | The worker starts agents without a shell, so a bare name such as `node` may not be found. | Replace the entry with the output of `doctor --print-target`. |
+| `FAIL The t3 target must give absolute paths ...` | The worker starts agents without a shell, so a bare name such as `node` may not be found. On Windows a path must also start with a drive, such as `C:\`, or a server. | Replace the entry with the output of `doctor --print-target`. |
 | `WARNING ... T3 project folders are not in vcs.knownCheckouts` | The worker only starts sessions in folders it knows. | Add the listed folders to `vcs.knownCheckouts` in the worker's settings, if you want Linear sessions there. |
 | `WARNING T3 Code may remove worktrees ...` | A T3 cleanup rule can delete worktrees, including the worker's. | Your choice. To keep them, turn the listed rules off in T3 Code's storage settings. |
 | Models changed in T3 but not in Linear | The worker keeps a copy of the model list. | The worker reads the list again when its settings change or when it restarts. |

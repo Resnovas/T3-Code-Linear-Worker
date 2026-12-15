@@ -15,10 +15,10 @@
  */
 
 import { describe, expect, it } from '@effect/vitest'
-import { Duration, Effect, Fiber, Redacted, TestClock } from 'effect'
+import { Chunk, Duration, Effect, Fiber, Option, Redacted, TestClock } from 'effect'
 import { locateT3 } from '../../src/locator.js'
-import { REVOKE_LIMIT, signIn } from '../../src/sign-in.js'
-import { type FakeT3, type FakeT3Options, makeFakeT3, PAIRING_CODE } from '../support/fake-t3.js'
+import { GRANT_LIMIT, REVOKE_LIMIT, signIn } from '../../src/sign-in.js'
+import { type FakeT3, type FakeT3Options, makeFakeT3, makeGate, PAIRING_CODE } from '../support/fake-t3.js'
 import { platform } from '../support/platform.js'
 
 describe('signIn', () => {
@@ -104,9 +104,14 @@ describe('signIn', () => {
     Effect.gen(function* () {
       const fake = yield* makeFakeT3({ hang: ['revoke'] })
       const server = yield* locateT3.pipe(Effect.withConfigProvider(fake.config))
-      const started = Date.now()
-      yield* Effect.scoped(signIn(server).pipe(Effect.withConfigProvider(fake.config)))
-      const elapsed = Date.now() - started
+      let closing = Number.POSITIVE_INFINITY
+      yield* Effect.scoped(Effect.gen(function* () {
+        yield* signIn(server).pipe(Effect.withConfigProvider(fake.config))
+        // Added after the sign-in, so it runs first when the scope closes:
+        // only the closing, not the sign-in before it, is timed.
+        yield* Effect.addFinalizer(() => Effect.sync(() => { closing = Date.now() }))
+      }))
+      const elapsed = Date.now() - closing
       expect(fake.requests.map((request) => request.path)).toContain('/oauth/mcp/revoke')
       expect(elapsed).toBeGreaterThanOrEqual(Duration.toMillis(REVOKE_LIMIT) - 100)
       expect(elapsed).toBeLessThan(Duration.toMillis(REVOKE_LIMIT) + 1500)
@@ -122,10 +127,99 @@ describe('signIn', () => {
       const error = yield* Fiber.join(fiber)
       expect(error).toStrictEqual(expect.objectContaining({ _tag: 'T3NotRunning', message: 'T3 Code did not answer the register step within 10 seconds.' }))
     }).pipe(Effect.provide(platform)))
+
+  it.scoped('still bounds a token step that T3 never answers', () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeT3({ hang: ['token'] })
+      const server = yield* locateT3.pipe(Effect.withConfigProvider(fake.config))
+      const fiber = yield* Effect.fork(Effect.flip(Effect.scoped(signIn(server).pipe(Effect.withConfigProvider(fake.config)))))
+      yield* untilRequested(fake, '/oauth/mcp/token')
+      yield* TestClock.adjust('11 seconds')
+      const error = yield* Fiber.join(fiber)
+      expect(error).toStrictEqual(expect.objectContaining({ _tag: 'T3NotRunning', message: 'T3 Code did not answer the token step within 10 seconds.' }))
+    }).pipe(Effect.provide(platform)))
+
+  it.scoped('waits past GRANT_LIMIT for a slow token answer when nothing stops the sign-in', () =>
+    Effect.gen(function* () {
+      const gate = makeGate()
+      const fake = yield* makeFakeT3({ tokenGate: gate.promise })
+      const server = yield* locateT3.pipe(Effect.withConfigProvider(fake.config))
+      const fiber = yield* Effect.fork(Effect.scoped(signIn(server).pipe(Effect.withConfigProvider(fake.config), Effect.map((session) => Redacted.value(session.token)))))
+      yield* untilRequested(fake, '/oauth/mcp/token')
+      yield* TestClock.adjust(Duration.sum(GRANT_LIMIT, '1 second'))
+      gate.open()
+      const token = yield* Fiber.join(fiber)
+      expect(token).toBe('synthetic-token-1')
+      expect(fake.requests.map((request) => request.path)).toStrictEqual(['/oauth/mcp/register', '/oauth/mcp/decision', '/oauth/mcp/token', '/oauth/mcp/revoke'])
+      expect(fake.liveTokens.size).toBe(0)
+    }).pipe(Effect.provide(platform)))
+
+  it.scopedLive('waits for a token T3 is already issuing when it is stopped, and revokes it', () =>
+    Effect.gen(function* () {
+      // T3 issues the token as soon as the request arrives and answers only
+      // when the test opens the gate. Stopping the sign-in in between must not
+      // lose a token T3 still honours.
+      const gate = makeGate()
+      const fake = yield* makeFakeT3({ tokenGate: gate.promise })
+      const server = yield* locateT3.pipe(Effect.withConfigProvider(fake.config))
+      const fiber = yield* Effect.fork(Effect.scoped(signIn(server).pipe(Effect.withConfigProvider(fake.config), Effect.andThen(Effect.never))))
+      yield* untilRequested(fake, '/oauth/mcp/token')
+      expect(fake.issuedTokens).toHaveLength(1)
+      const stopping = yield* Effect.fork(Fiber.interrupt(fiber))
+      yield* Effect.sleep('100 millis')
+      expect(Option.isNone(yield* Fiber.poll(fiber))).toBe(true)
+      expect(fake.requests.map((request) => request.path)).not.toContain('/oauth/mcp/revoke')
+      gate.open()
+      yield* Fiber.join(stopping)
+      expect(fake.requests.map((request) => request.path)).toStrictEqual(['/oauth/mcp/register', '/oauth/mcp/decision', '/oauth/mcp/token', '/oauth/mcp/revoke'])
+      expect(fake.liveTokens.size).toBe(0)
+    }).pipe(Effect.provide(platform)))
+
+  it.scoped('stops after GRANT_LIMIT and revokes a token T3 issues later still', () =>
+    Effect.gen(function* () {
+      const gate = makeGate()
+      const fake = yield* makeFakeT3({ tokenGate: gate.promise })
+      const server = yield* locateT3.pipe(Effect.withConfigProvider(fake.config))
+      const fiber = yield* Effect.fork(Effect.scoped(signIn(server).pipe(Effect.withConfigProvider(fake.config), Effect.andThen(Effect.never))))
+      yield* untilRequested(fake, '/oauth/mcp/token')
+      const sleepsBefore = Chunk.size(yield* TestClock.sleeps())
+      const stopping = yield* Effect.fork(Fiber.interrupt(fiber))
+      // Moves the test clock only once the stopped sign-in has started its
+      // GRANT_LIMIT wait, so the move cannot come before the wait.
+      while (Chunk.size(yield* TestClock.sleeps()) === sleepsBefore) yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 10)))
+      yield* TestClock.adjust(GRANT_LIMIT)
+      yield* Fiber.join(stopping)
+      expect(fake.liveTokens.size).toBe(1)
+      gate.open()
+      yield* until(() => fake.liveTokens.size === 0)
+      expect(fake.liveTokens.size).toBe(0)
+      expect(fake.requests.map((request) => request.path)).toStrictEqual(['/oauth/mcp/register', '/oauth/mcp/decision', '/oauth/mcp/token', '/oauth/mcp/revoke'])
+    }).pipe(Effect.provide(platform)))
+
+  it.scopedLive('stops at once when interrupted before the token request', () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeT3({ hang: ['decision'] })
+      const server = yield* locateT3.pipe(Effect.withConfigProvider(fake.config))
+      const fiber = yield* Effect.fork(Effect.scoped(signIn(server).pipe(Effect.withConfigProvider(fake.config))))
+      yield* untilRequested(fake, '/oauth/mcp/decision')
+      const started = Date.now()
+      yield* Fiber.interrupt(fiber)
+      expect(Date.now() - started).toBeLessThan(1000)
+      expect(fake.requests.map((request) => request.path)).toStrictEqual(['/oauth/mcp/register', '/oauth/mcp/decision'])
+      expect(fake.issuedTokens).toHaveLength(0)
+    }).pipe(Effect.provide(platform)))
 })
+
+/**
+ * Waits, in real time, until the condition holds or five seconds pass; the
+ * assertions after it then report what went wrong instead of a test timeout.
+ */
+const until = (condition: () => boolean): Effect.Effect<void> =>
+  Effect.promise(async () => {
+    const deadline = Date.now() + 5000
+    while (!condition() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10))
+  })
 
 /** Waits, in real time, until the fake has received a request for the path. */
 const untilRequested = (fake: FakeT3, path: string): Effect.Effect<void> =>
-  Effect.promise(async () => {
-    while (!fake.requests.some((request) => request.path === path)) await new Promise((resolve) => setTimeout(resolve, 10))
-  })
+  until(() => fake.requests.some((request) => request.path === path))

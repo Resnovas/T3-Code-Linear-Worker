@@ -30,6 +30,46 @@ import { capabilities as defaultCapabilities, projectPages } from './fixtures.js
 
 export const PAIRING_CODE = 'synthetic-pairing-code'
 
+/**
+ * The file name the product looks for in each folder: `t3` on Linux and
+ * macOS, and on Windows a `t3.cmd` launcher, the first name it can start
+ * there without an extension-less shebang script.
+ */
+export const T3_LAUNCHER = process.platform === 'win32' ? 't3.cmd' : 't3'
+
+/**
+ * Writes a command that runs a Node script and returns its path. On Linux and
+ * macOS it is an executable `<name>` with a shebang line. Windows cannot start
+ * such a file, so there the script is `<name>.js` beside a `<name>.cmd`
+ * launcher that runs it with this Node, the way npm's shims do; the launcher's
+ * exit code is the script's.
+ */
+export const writeNodeCommand = (folder: string, name: string, source: string): string => {
+  if (process.platform !== 'win32') {
+    const path = join(folder, name)
+    writeFileSync(path, '#!/usr/bin/env node\n' + source)
+    chmodSync(path, 0o755)
+    return path
+  }
+  writeFileSync(join(folder, name + '.js'), source)
+  const path = join(folder, name + '.cmd')
+  writeFileSync(path, '@"' + process.execPath + '" "%~dp0' + name + '.js" %*\r\n')
+  return path
+}
+
+/** A promise the test settles by hand, for `tokenGate`. */
+export interface Gate {
+  readonly promise: Promise<void>
+  readonly open: () => void
+}
+
+/** Makes a closed gate. */
+export const makeGate = (): Gate => {
+  let open: () => void = () => undefined
+  const promise = new Promise<void>((resolve) => { open = resolve })
+  return { promise, open }
+}
+
 /** One request the fake received. */
 export interface RecordedRequest {
   readonly method: string
@@ -65,14 +105,18 @@ export interface FakeT3Options {
   readonly decisionWithoutCode?: boolean
   /** Cut the connection half way through every MCP answer body. */
   readonly brokenMcpBody?: boolean
+  /** Issue the token at once but answer the token step only once this promise settles. */
+  readonly tokenGate?: Promise<void>
 }
 
 export interface FakeT3 {
   readonly origin: string
   /** The T3 home folder (T3CODE_HOME). */
   readonly t3Home: string
-  /** A home folder for the user (HOME), empty unless a test writes to it. */
+  /** A home folder for the user (HOME and USERPROFILE), empty unless a test writes to it. */
   readonly home: string
+  /** The fake `t3` command in `<T3 home>/bin`, as the product should find it on this platform. */
+  readonly binary: string
   readonly requests: Array<RecordedRequest>
   /** Tokens issued and not yet revoked. */
   readonly liveTokens: Set<string>
@@ -82,8 +126,7 @@ export interface FakeT3 {
   readonly config: ConfigProvider.ConfigProvider
 }
 
-const t3Script = (exitCode: number, output: string | undefined) => `#!/usr/bin/env node
-const args = process.argv.slice(2).join(' ')
+const t3Script = (exitCode: number, output: string | undefined) => `const args = process.argv.slice(2).join(' ')
 if (${exitCode} !== 0) { process.stderr.write('synthetic failure\\n'); process.exit(${exitCode}) }
 if (!args.startsWith('auth pairing create --json --ttl 5m')) { process.stderr.write('unexpected arguments: ' + args + '\\n'); process.exit(2) }
 const output = ${JSON.stringify(output ?? null)}
@@ -98,6 +141,14 @@ const readBody = (request: import('node:http').IncomingMessage): Promise<string>
     request.on('end', () => resolve(body))
   })
 
+/**
+ * Points the environment at a T3 home and a user home. Both home variables are
+ * set, as on a Windows machine with a Unix-style shell, so the product finds
+ * the same folder whichever one its platform prefers.
+ */
+const homesConfig = (t3Home: string, home: string): ConfigProvider.ConfigProvider =>
+  ConfigProvider.fromMap(new Map([['T3CODE_HOME', t3Home], ['HOME', home], ['USERPROFILE', home]]))
+
 /** Starts the fake and removes it, with its folders, when the scope closes. */
 export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, never, Scope.Scope> =>
   Effect.acquireRelease(
@@ -108,10 +159,9 @@ export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, n
       mkdirSync(join(t3Home, 'userdata'), { recursive: true })
       mkdirSync(join(t3Home, 'bin'), { recursive: true })
       mkdirSync(home, { recursive: true })
-      if (options.withoutBinary !== true) {
-        writeFileSync(join(t3Home, 'bin', 't3'), t3Script(options.t3ExitCode ?? 0, options.t3Output))
-        chmodSync(join(t3Home, 'bin', 't3'), 0o755)
-      }
+      const binary = options.withoutBinary === true
+        ? join(t3Home, 'bin', T3_LAUNCHER)
+        : writeNodeCommand(join(t3Home, 'bin'), 't3', t3Script(options.t3ExitCode ?? 0, options.t3Output))
 
       const requests: Array<RecordedRequest> = []
       const liveTokens = new Set<string>()
@@ -157,6 +207,7 @@ export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, n
           const token = `synthetic-token-${issuedTokens.length + 1}`
           issuedTokens.push(token)
           liveTokens.add(token)
+          if (options.tokenGate !== undefined) await options.tokenGate
           return json(200, { access_token: token, token_type: 'Bearer', expires_in: 2592000, scope: 'full-access' })
         }
         if (path === '/oauth/mcp/revoke') {
@@ -214,8 +265,7 @@ export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, n
         join(t3Home, 'userdata', 'server-runtime.json'),
         JSON.stringify({ version: 1, pid: process.pid, port, host: '127.0.0.1', origin, startedAt: '2030-01-01T00:00:00.000Z' }),
       )
-      const config = ConfigProvider.fromMap(new Map([['T3CODE_HOME', t3Home], ['HOME', home]]))
-      return { origin, t3Home, home, requests, liveTokens, issuedTokens, config, server, root }
+      return { origin, t3Home, home, binary, requests, liveTokens, issuedTokens, config: homesConfig(t3Home, home), server, root }
     }),
     ({ server, root }) =>
       Effect.promise(() => new Promise<void>((resolve) => {
@@ -233,7 +283,7 @@ export const makeEmptyHomes = (): Effect.Effect<{ readonly t3Home: string; reado
       const home = join(root, 'user-home')
       mkdirSync(join(t3Home, 'userdata'), { recursive: true })
       mkdirSync(home, { recursive: true })
-      return { root, t3Home, home, config: ConfigProvider.fromMap(new Map([['T3CODE_HOME', t3Home], ['HOME', home]])) }
+      return { root, t3Home, home, config: homesConfig(t3Home, home) }
     }),
     ({ root }) => Effect.sync(() => rmSync(root, { recursive: true, force: true })),
   )

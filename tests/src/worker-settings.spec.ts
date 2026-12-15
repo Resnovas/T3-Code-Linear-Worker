@@ -60,14 +60,30 @@ describe('missingCheckouts', () => {
     expect(missingCheckouts(folders, ['/synthetic/src', '~/code', '/synthetic/exact/'], '/synthetic/home')).toStrictEqual(['/synthetic/elsewhere/project-two'])
     expect(missingCheckouts(['/synthetic/home'], ['~'], '/synthetic/home')).toStrictEqual([])
   })
+
+  it('follows Windows path rules: drive letters, either separator after ~, and no regard to case', () => {
+    const folders = ['C:\\Users\\Synthetic\\src\\one', 'c:\\users\\synthetic\\CODE\\two', 'D:/work/three', 'C:\\Users\\Synthetic', 'E:\\elsewhere\\four']
+    expect(missingCheckouts(folders, ['~\\SRC', '~/code', 'd:\\Work\\', '~'], 'C:\\Users\\synthetic', 'win32')).toStrictEqual(['E:\\elsewhere\\four'])
+    expect(missingCheckouts(['/synthetic/Src/one'], ['/synthetic/src'], '/synthetic/home', 'linux')).toStrictEqual(['/synthetic/Src/one'])
+    expect(missingCheckouts(['/synthetic/home/x'], ['~\\'], '/synthetic/home', 'linux')).toStrictEqual(['/synthetic/home/x'])
+  })
 })
 
 describe('usesAbsolutePaths', () => {
   it('needs both the executable and the script to be absolute', () => {
-    expect(usesAbsolutePaths({ executable: '/usr/bin/node', args: ['/opt/bin.js'] })).toBe(true)
-    expect(usesAbsolutePaths({ executable: 'node', args: ['/opt/bin.js'] })).toBe(false)
-    expect(usesAbsolutePaths({ executable: '/usr/bin/node', args: ['dist/bin.js'] })).toBe(false)
-    expect(usesAbsolutePaths({ executable: '/usr/bin/node' })).toBe(false)
+    expect(usesAbsolutePaths({ executable: '/usr/bin/node', args: ['/opt/bin.js'] }, 'linux')).toBe(true)
+    expect(usesAbsolutePaths({ executable: 'node', args: ['/opt/bin.js'] }, 'linux')).toBe(false)
+    expect(usesAbsolutePaths({ executable: '/usr/bin/node', args: ['dist/bin.js'] }, 'darwin')).toBe(false)
+    expect(usesAbsolutePaths({ executable: '/usr/bin/node' }, 'linux')).toBe(false)
     expect(usesAbsolutePaths({})).toBe(false)
+  })
+
+  it('needs a drive or server in each path on Windows, as a path without one depends on the current drive', () => {
+    expect(usesAbsolutePaths({ executable: 'C:\\Program Files\\nodejs\\node.exe', args: ['d:/worker/dist/bin.js'] }, 'win32')).toBe(true)
+    expect(usesAbsolutePaths({ executable: '\\\\server\\share\\node.exe', args: ['//server/share/bin.js'] }, 'win32')).toBe(true)
+    expect(usesAbsolutePaths({ executable: '/usr/bin/node', args: ['/opt/bin.js'] }, 'win32')).toBe(false)
+    expect(usesAbsolutePaths({ executable: 'C:\\nodejs\\node.exe', args: ['\\worker\\bin.js'] }, 'win32')).toBe(false)
+    expect(usesAbsolutePaths({ executable: 'C:node.exe', args: ['C:\\worker\\bin.js'] }, 'win32')).toBe(false)
+    expect(usesAbsolutePaths({ executable: 'node.exe', args: ['C:\\worker\\bin.js'] }, 'win32')).toBe(false)
   })
 })
