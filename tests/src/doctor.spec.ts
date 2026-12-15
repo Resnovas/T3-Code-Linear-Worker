@@ -41,7 +41,7 @@ describe('doctorReport', () => {
       writeWorkerConfig(fake.home, {
         // Full paths on this platform: on Windows they must name a drive.
         targets: { t3: { enabled: true, backend: 'acp', executable: process.execPath, args: [resolve('/opt/t3-linear-worker/dist/bin.js')] } },
-        vcs: { knownCheckouts: ['/synthetic/src'] },
+        vcs: { knownCheckouts: [fake.projectFolder('src')] },
       })
       writeT3Settings(fake.t3Home, {
         storageCleanup: { worktreeOnMerge: true, worktreeAfterDays: 30 },
@@ -67,7 +67,8 @@ describe('doctorReport', () => {
       expect(text).toContain('OK The worker settings have a t3 target.')
       expect(text).toContain('OK The t3 target starts this program by absolute paths.')
       expect(text).toContain('WARNING 1 T3 project folders are not in vcs.knownCheckouts')
-      expect(text).toContain('          /synthetic/elsewhere/project-two')
+      expect(text).toContain('          ' + fake.projectFolder('elsewhere/project-two'))
+      expect(text).not.toContain('not Git checkouts')
       expect(text).toContain('WARNING T3 Code may remove worktrees that the worker creates for Linear sessions. Global rules that are on:')
       expect(text).toContain('          remove worktrees after 30 days')
       expect(text).toContain('INFO Project Project One turns worktree cleanup off.')
@@ -93,7 +94,7 @@ describe('doctorReport', () => {
           }],
         },
       })
-      writeWorkerConfig(fake.home, { targets: { t3: { enabled: false, executable: 'node', args: ['dist/bin.js'] } }, vcs: { knownCheckouts: ['/synthetic/src', '/synthetic/elsewhere'] } })
+      writeWorkerConfig(fake.home, { targets: { t3: { enabled: false, executable: 'node', args: ['dist/bin.js'] } }, vcs: { knownCheckouts: [fake.projectFolder('src'), fake.projectFolder('elsewhere')] } })
       writeT3Settings(fake.t3Home, { storageCleanup: { worktreeOnMerge: false } })
       const report = yield* doctorReport.pipe(Effect.withConfigProvider(fake.config))
       const text = report.lines.join('\n').replace(LABEL, '$1 ')
@@ -102,8 +103,18 @@ describe('doctorReport', () => {
       expect(text).toContain('FAIL The t3 target must give absolute paths for both the executable and the script.')
       expect(text).toContain('WARNING 1 model entries were left out:')
       expect(text).toContain('value longer than 256 characters')
-      expect(text).toContain('OK Every T3 project folder is covered by vcs.knownCheckouts.')
+      expect(text).toContain('OK Every T3 project folder that is a Git checkout is covered by vcs.knownCheckouts.')
       expect(text).toContain('OK T3 Code\'s global storage cleanup leaves worktrees alone.')
+    }).pipe(Effect.provide(platform)))
+
+  it.scopedLive('leaves T3 project folders that are not Git checkouts out of the vcs.knownCheckouts check', () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeT3({ notCheckouts: ['elsewhere/project-two'] })
+      writeWorkerConfig(fake.home, { targets: { t3: { enabled: true, backend: 'acp', executable: process.execPath, args: [resolve('/opt/t3-linear-worker/dist/bin.js')] } }, vcs: { knownCheckouts: [fake.projectFolder('src')] } })
+      const text = (yield* doctorReport.pipe(Effect.withConfigProvider(fake.config))).lines.join('\n').replace(LABEL, '$1 ')
+      expect(text).toContain('INFO 1 T3 project folders are not Git checkouts, so they do not belong in vcs.knownCheckouts.')
+      expect(text).toContain('OK Every T3 project folder that is a Git checkout is covered by vcs.knownCheckouts.')
+      expect(text).not.toContain(fake.projectFolder('elsewhere/project-two'))
     }).pipe(Effect.provide(platform)))
 
   it.scopedLive('reports a T3 with no models, no t3 target and no cleanup settings', () =>

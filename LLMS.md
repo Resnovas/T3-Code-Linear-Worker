@@ -34,6 +34,7 @@ What this build does:
 
 - `t3-linear-worker` with no arguments answers ACP. `initialize` advertises `mcpCapabilities.http` and session close and resume, and no prompt capabilities. A `session/new` is a real session only when its `mcpServers` contain `linear_workbench`; real sessions answer `-32603` "This build does not run sessions yet." The worker's sign-in probe (empty `clientCapabilities`) is answered from T3's runtime file alone and never signs in. Model discovery signs in, returns the session id and the full `configOptions`, and revokes the token on `session/close` before answering, or when standard input ends, even mid-discovery: input is read in its own fiber, so its end stops a discovery at once, except that a token request already sent is awaited for up to 3 seconds so its token can be revoked. The discovery answer's effort option lists every effort any model has, because the worker copies that one list to every model; `session/set_config_option` answers with the selected model's own efforts. A probe answers within 15 seconds: 9 for sign-in and models, up to 3 to finish a token step already sent, 3 for revocation.
 - `t3-linear-worker doctor` checks the setup and changes nothing; `doctor --print-target` prints the worker's `t3` target entry.
+- `t3-linear-worker setup` writes that entry and the missing `vcs.knownCheckouts` to the worker's settings file after one confirmation (`--yes`, `--dry-run`, `--remove`, `--name`); see the setup section. It never changes T3's settings.
 
 Code map, all under `src/`:
 
@@ -46,7 +47,9 @@ Code map, all under `src/`:
 | `catalog.ts` | Pure: T3's `orchestrator_capabilities` to the worker's model and effort pickers. |
 | `t3-client.ts` | The `T3Client` service (`Context.Tag`) over the modules above; `T3Client.layer` is the live client. The agent and `doctor` depend on the tag, so tests can provide their own layer. |
 | `acp/` | JSON-RPC framing, `session/new` classification and the agent. |
-| `doctor.ts`, `cli.ts`, `bin.ts` | The `doctor` report, the `@effect/cli` commands and the entry point. |
+| `setup-plan.ts` | Pure: parse the worker's settings, plan the target and the folders, rewrite the JSON keeping every other key in order, describe the plan. |
+| `setup.ts` | The `setup` command: the doctor's T3 checks, the plan, `Prompt.confirm`, backup and atomic write. `thisProgramTarget` is the entry `doctor --print-target` prints. |
+| `doctor.ts`, `cli.ts`, `bin.ts` | The `doctor` report (and `cleanupReport`, which setup reuses), the `@effect/cli` commands and the entry point. |
 
 Rules that matter here:
 
@@ -104,4 +107,48 @@ export const options = configOptions(catalog, selection)
 export const changed = selection === undefined
   ? Either.left('T3 Code offers no models.')
   : applyConfigChange(catalog, selection, 'effort', 'high')
+```
+
+---
+
+## Setup
+
+`t3-linear-worker setup` writes Linear's worker settings file, `~/.linear/local-coding-worker/config.json` (`workerSettingsPath`; home from `homeDirectory` in `src/environment.ts`: `USERPROFILE` then `HOME` on Windows, `HOME` then `USERPROFILE` elsewhere, read through Effect `Config`, so tests set them with a `ConfigProvider`, never by stubbing `os.homedir`). The planning half is pure, in `src/setup-plan.ts`; `src/setup.ts` holds the effects and the command.
+
+- Order: the doctor's T3 checks (running on loopback, `t3` found, sign-in with revoke checked, models and projects listed); any failure stops with the doctor's sentence and writes nothing. Then T3's cleanup lines from `cleanupReport`, the target from `thisProgramTarget` (absolute `process.execPath` and real script path, as `doctor --print-target`), and the folders from `checkoutsToAdd`.
+- `checkoutsToAdd` uses `missingCheckouts`, the doctor's rule, against the existing entries and the ones already added, so no folder is added twice in any form. Comparison ignores case on `win32` and `darwin`; added entries are absolute. `planSetup` adds only up to `MAX_KNOWN_CHECKOUTS` (200, the worker's limit) and lists the rest in `checkoutsLeftOut`.
+- Only T3 project folders that are Git checkouts (`gitFolders`: a `.git` folder or file) are compared with or added to `vcs.knownCheckouts`, in both `setup` and `doctor`; the rest are reported as left out.
+- Only `targets.<name>` and `vcs.knownCheckouts` change. The file is parsed with `parseSettings`, cloned, changed, and written with `renderSettings` (two-space indent, closing newline); other keys keep their order. `rewriteChangesMore` detects files the JSON round trip alters beyond spacing (digit-only keys, repeated keys, number or escape spellings) and the plan warns. Target lookups use own keys only (`Object.hasOwn`); names of digits alone and `__proto__` are refused. A replaced target keeps `env`, `allowUntrustedRefs` and `setup`; everything else in it is replaced, and `targetDifferences` lists each change in the plan.
+- The plan is printed, then one `Prompt.confirm` (default no) unless `--yes`. `--dry-run` stops after the plan. Without a terminal (`Terminal.isTTY` and `process.stdin.isTTY`) and without `--yes`, setup exits 1 and says to use `--yes`.
+- Writing (`writeSettings`): the backup `config.json.bak-<UTC time>` is written from the text the plan was made from, with the file's mode; a link is resolved with `realPath` and the temporary file (old mode, 0600 for a new file) is renamed over the real file, so the link stays. Before each rename attempt (retried briefly for Windows) the file is read again; a change fails with `SettingsChanged`, the backup and temporary file are removed, and setup starts over once, then gives up.
+- An invalid file (not JSON, or `targets`, `vcs` or `vcs.knownCheckouts` of another shape) is never changed. `--remove` deletes `targets.<name>` only, needs no T3, and leaves `vcs.knownCheckouts` alone.
+- After a write, the next steps name `doctor` as a check only for the name `t3`, because `doctor` reads only `targets.t3`.
+- Exit codes: 0 when written, nothing to do, or a dry run; 1 when nothing was changed because of a failure, a no or a missing terminal. Tests use a temporary home and the fake T3, and answer the question through a fake `Terminal` layer.
+
+### Plan and apply a setup change
+
+Parse the file first and refuse to touch it when `parseSettings` returns a
+left. The plan is pure, so the same settings and project folders always give
+the same change; `isSetUp` says when there is nothing to write.
+
+```ts
+import { Either } from 'effect'
+import { applySetup, describeSetup, isSetUp, parseSettings, planSetup, renderSettings, targetEntry } from '../../../src/setup-plan.js'
+
+// A synthetic settings file with a key setup must keep in place.
+const parsed = parseSettings('{"channel":"prod","vcs":{"knownCheckouts":["~/src"]}}')
+const settings = Either.isRight(parsed) ? parsed.right : undefined
+
+const plan = planSetup(settings, {
+  name: 't3',
+  entry: targetEntry('/usr/bin/node', '/opt/worker/dist/bin.js'),
+  // The first folder is covered by `~/src`, so only the second is added.
+  projectFolders: ['/home/example/src/app', '/home/example/other/tool'],
+  home: '/home/example',
+  platform: 'linux',
+})
+
+// The lines shown before the question, and the file's new text.
+export const shown = isSetUp(plan) ? [] : describeSetup(plan, '/home/example/.linear/local-coding-worker/config.json', true)
+export const text = renderSettings(applySetup(settings, plan))
 ```

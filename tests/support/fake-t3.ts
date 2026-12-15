@@ -20,13 +20,15 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { capabilities as defaultCapabilities, projectPages } from './fixtures.js'
 
 // An in-process stand-in for T3 Code: the four OAuth endpoints and the MCP
 // endpoint, answering with the shapes the real server sent in the recorded
 // sign-in, plus a T3 home folder with a runtime file and a fake `t3` command.
-// Everything is synthetic.
+// Everything is synthetic. The project list comes from the fixtures, but each
+// project's folder is moved under the fake's own temporary folder and made
+// there, so code that looks at a project's folder finds a real one.
 
 export const PAIRING_CODE = 'synthetic-pairing-code'
 
@@ -107,6 +109,12 @@ export interface FakeT3Options {
   readonly brokenMcpBody?: boolean
   /** Issue the token at once but answer the token step only once this promise settles. */
   readonly tokenGate?: Promise<void>
+  /**
+   * Make these project folders without a `.git` folder, so they are not Git
+   * checkouts. Each is given relative to `projects`, with forward slashes,
+   * such as `elsewhere/project-two`.
+   */
+  readonly notCheckouts?: ReadonlyArray<string>
 }
 
 export interface FakeT3 {
@@ -115,6 +123,15 @@ export interface FakeT3 {
   readonly t3Home: string
   /** A home folder for the user (HOME and USERPROFILE), empty unless a test writes to it. */
   readonly home: string
+  /**
+   * The folder that holds the T3 projects' folders, laid out as in the
+   * fixtures: `src/project-one`, `elsewhere/project-two` and
+   * `src/project-three`, each a Git checkout with a `.git` folder unless
+   * `notCheckouts` names it.
+   */
+  readonly projects: string
+  /** A folder under `projects`, given with forward slashes, as a full path on this platform. */
+  readonly projectFolder: (relative: string) => string
   /** The fake `t3` command in `<T3 home>/bin`, as the product should find it on this platform. */
   readonly binary: string
   readonly requests: Array<RecordedRequest>
@@ -141,6 +158,26 @@ const readBody = (request: import('node:http').IncomingMessage): Promise<string>
     request.on('end', () => resolve(body))
   })
 
+/** Where the fixtures' made-up project folders start. */
+const SYNTHETIC_ROOT = '/synthetic/'
+
+/**
+ * Makes the fixtures' project folders under `projects` and gives the project
+ * list pages with each `workspaceRoot` pointing there. Every folder is a Git
+ * checkout unless `notCheckouts` names it.
+ */
+const makeProjectFolders = (projectFolder: (relative: string) => string, notCheckouts: ReadonlyArray<string>) =>
+  projectPages.map((page) => ({
+    ...page,
+    projects: page.projects.map((project) => {
+      const relative = project.workspaceRoot.slice(SYNTHETIC_ROOT.length)
+      const folder = projectFolder(relative)
+      mkdirSync(folder, { recursive: true })
+      if (!notCheckouts.includes(relative)) mkdirSync(join(folder, '.git'))
+      return { ...project, workspaceRoot: folder }
+    }),
+  }))
+
 /**
  * Points the environment at a T3 home and a user home. Both home variables are
  * set, as on a Windows machine with a Unix-style shell, so the product finds
@@ -159,6 +196,9 @@ export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, n
       mkdirSync(join(t3Home, 'userdata'), { recursive: true })
       mkdirSync(join(t3Home, 'bin'), { recursive: true })
       mkdirSync(home, { recursive: true })
+      const projects = join(root, 'projects')
+      const projectFolder = (relative: string) => resolve(projects, ...relative.split('/'))
+      const pages = makeProjectFolders(projectFolder, options.notCheckouts ?? [])
       const binary = options.withoutBinary === true
         ? join(t3Home, 'bin', T3_LAUNCHER)
         : writeNodeCommand(join(t3Home, 'bin'), 't3', t3Script(options.t3ExitCode ?? 0, options.t3Output))
@@ -232,7 +272,7 @@ export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, n
           } else if (message.method === 'tools/call' && message.params.name === 'orchestrator_capabilities') {
             result = { content: [], structuredContent: options.capabilities ?? defaultCapabilities }
           } else if (message.method === 'tools/call' && message.params.name === 't3_project_list') {
-            const page = message.params.arguments.cursor === 'page-2' ? projectPages[1] : projectPages[0]
+            const page = message.params.arguments.cursor === 'page-2' ? pages[1] : pages[0]
             result = { content: [{ type: 'text', text: JSON.stringify(page) }] }
           } else if (message.method === 'tools/call' && message.params.name === 'synthetic_failing_tool') {
             result = { content: [{ type: 'text', text: 'synthetic failure' }], isError: true }
@@ -265,7 +305,7 @@ export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, n
         join(t3Home, 'userdata', 'server-runtime.json'),
         JSON.stringify({ version: 1, pid: process.pid, port, host: '127.0.0.1', origin, startedAt: '2030-01-01T00:00:00.000Z' }),
       )
-      return { origin, t3Home, home, binary, requests, liveTokens, issuedTokens, config: homesConfig(t3Home, home), server, root }
+      return { origin, t3Home, home, projects, projectFolder, binary, requests, liveTokens, issuedTokens, config: homesConfig(t3Home, home), server, root }
     }),
     ({ server, root }) =>
       Effect.promise(() => new Promise<void>((resolve) => {
