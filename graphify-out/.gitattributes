@@ -1,0 +1,4 @@
+# Synced from Resnovas/.github templates/graphify-out/.gitattributes. Edit it there.
+#
+# Generated output is ignored. No merge driver owns the local snapshot.
+* linguist-generated=true

@@ -1,0 +1,5 @@
+# Synced from Resnovas/.github templates/graphify-out/.gitignore.
+# Local build products and preserved semantic caches never enter Git.
+*
+!.gitignore
+!.gitattributes
