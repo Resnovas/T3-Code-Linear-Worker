@@ -14,3 +14,9 @@ extends:
 settings:
   environments:
     projectType: library        # published to npm; creates a "Release" environment
+  ruleset:
+    statusChecks:
+      checks:
+        check: true             # the aggregate job in .github/workflows/ci.yml
+required:
+  expect: ['^check$']           # the smartcloud check waits for it
