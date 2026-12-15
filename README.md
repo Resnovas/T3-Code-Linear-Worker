@@ -1,1 +1,226 @@
-# T3-Code-Linear-Worker
+# T3 Code Linear Worker
+
+Run the agent sessions that [Linear](https://linear.app) dispatches to your machine inside
+[T3 Code](https://github.com/pingdotgg/t3code), so you can watch and steer each one from either app.
+This is an independent project. It is not made or endorsed by Linear or by the makers of T3 Code.
+
+[![Status: in development](https://img.shields.io/badge/status-in%20development-orange)](#roadmap)
+[![Licence: FCL-1.0-MIT](https://img.shields.io/badge/licence-FCL--1.0--MIT-blue)](#licence)
+[![Platforms: Linux, macOS and Windows planned](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows%20(planned)-lightgrey)](#requirements)
+[![Built with Effect](https://img.shields.io/badge/built%20with-Effect-black)](https://effect.website)
+
+> [!IMPORTANT]
+> This project is in development and has no release yet. Everything below describes the planned first
+> release: what it does, how it works, the commands and the settings. None of it has been built or
+> tested as a whole yet. The design comes from tests against T3 Code 0.1.15 and Linear's local coding
+> worker build 818.1.
+
+## What it does
+
+Linear is an issue tracker for software teams. Its local coding worker is a program on your machine
+that runs coding agents when you assign an issue or start an agent session in Linear. T3 Code is a
+desktop app that runs coding agents too. Without this project, you follow and steer a session started
+from Linear only in Linear.
+
+This project is a small program that Linear's worker starts as a custom agent. It hands each session
+to T3 Code and reports T3's work back to Linear:
+
+| You do this | What happens |
+| --- | --- |
+| Assign an issue or start a session in Linear, and pick the `t3` agent | A T3 thread opens in the worktree and branch the worker prepared, under your existing T3 project for that repository. This needs the project's folder in the worker's known checkouts; [setup](#install-and-set-up) adds it |
+| Pick a model and effort in Linear | The thread runs on that T3 provider and model. Switching to another provider partway through a session is untested |
+| Read the session in Linear | T3's replies, tool steps and plans appear in Linear as the thread works, about a second behind. Linear shows each tool step's name and command, not its output, and shows reasoning only as a thinking indicator |
+| Open the thread in T3 | The full conversation is there, and you can type into it like any other T3 thread |
+| Press Stop in Linear | This program asks T3 to interrupt the run, and Linear shows the turn as stopped within a few seconds |
+| Send a follow-up in Linear | T3 receives it when the current turn ends |
+| Restart the worker or your computer | The Linear session reconnects to the same T3 thread on its next message, once T3 is running. If the thread was deleted in T3, the session cannot continue |
+
+A **worktree** is a separate folder with its own branch, checked out from the same Git repository.
+The worker makes one for each session, so sessions do not touch each other's files or your own
+checkout.
+
+Linear shows the session as a normal agent session. T3 shows it as a normal thread. T3 does the work.
+This program sends your Linear messages to T3 and copies T3's activity back to Linear as it happens.
+
+## How it works
+
+```mermaid
+flowchart LR
+  L["Linear<br/>issue or agent session"] -->|dispatch| W["Linear local coding worker<br/>(on your machine)"]
+  W -->|"ACP over stdio"| B["T3 Code Linear Worker<br/>(this project)"]
+  B -->|"MCP over loopback HTTP"| T["T3 Code"]
+  T --> P["Claude, Codex, Antigravity,<br/>Amp and other T3 providers"]
+```
+
+1. Linear sends the session to the worker on your machine. The worker prepares a worktree and starts
+   this program. They talk over the program's standard input and output using the
+   [Agent Client Protocol](https://agentclientprotocol.com) (ACP), the protocol editors use to talk to
+   coding agents.
+2. This program signs in to T3 Code on your machine through T3's
+   [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server, which lets other programs
+   start and read T3 threads. It signs in with a one-time pairing code that it creates with T3's own
+   `t3` command. There is no browser step and no stored password.
+3. On the first message it opens a T3 thread in the worker's worktree and sends the message.
+4. It reads the thread's activity and streams it back to Linear until the turn ends.
+
+It keeps no database. It gives the worker the T3 thread's ID as the session ID, and the worker saves
+that ID, so a session can reconnect after a restart.
+
+## Requirements
+
+- [T3 Code](https://github.com/pingdotgg/t3code), running, with its `t3` command available. Tested
+  with version 0.1.15 only.
+- Linear's local coding worker, installed and signed in.
+- [Node.js](https://nodejs.org) 24 or later.
+- Linux. macOS and Windows are planned: macOS will be tested by hand, and Windows will be checked by
+  automated tests until someone tests it by hand.
+
+## Install and set up
+
+> [!NOTE]
+> Planned. The package is not published yet.
+
+1. Install the package:
+
+   ```shell
+   pnpm add --global @resnovas/t3-code-linear-worker
+   ```
+
+2. Run setup with T3 Code open:
+
+   ```shell
+   t3-linear-worker setup
+   ```
+
+   Setup does four things, and asks before each change:
+
+   - Adds a custom agent named `t3` to the worker's settings, using the full paths to Node.js and this
+     program. The worker starts agents without a shell, so a bare command name may not be found.
+   - Adds the folders of your T3 projects to the worker's list of known checkouts. When a project's
+     remote matches the repository in Linear, the worker creates session worktrees from that folder,
+     and the session appears under your existing T3 project. The worker also offers these folders as
+     places a session can run directly; a session started that way works in your own checkout.
+   - Checks T3's storage cleanup rules. When those rules are on, T3 can remove any thread's worktree,
+     including the worktrees the worker created: when the thread is deleted, when its branch is
+     merged, or after a set number of days. Setup tells you which rules are on for your projects.
+   - Signs in to T3 once to check the connection, then signs out.
+
+3. In Linear, start an agent session and pick the `t3` agent and a model. On a branch other than the
+   default, the worker asks you to trust the branch before it starts a custom agent.
+
+To check everything later:
+
+```shell
+t3-linear-worker doctor
+```
+
+`doctor` changes nothing. It reports whether T3 is reachable, whether the worker can start this
+program, which models this program offers to Linear, and any setting that needs attention.
+
+## Models
+
+The model list in Linear's picker comes from T3 Code. There is no list in this project to keep up to
+date.
+
+- **Which models appear.** By default, the models you have marked as favourites in T3's model list,
+  for each enabled provider. A provider with no favourite shows its first listed model. Mark a model
+  as a favourite in T3 to add it to Linear. A setting switches to every model T3 lists.
+- **Names.** Each entry shows its provider and T3's name for the model, for example
+  `Claude - Claude Opus 5.5` or `Codex - gpt-6.3-astra`.
+- **On/off model options.** A model option that T3 reports as on or off, such as Claude's Ultracode
+  or fast mode, appears as an extra entry for the models that support it, for example
+  `Claude - Claude Opus 5.5 + Ultracode`. These are read from T3 too, so a new option or model
+  appears without a change here, once the worker reads the list again (see Refreshing below).
+- **Effort.** Linear's effort slider maps to the model's reasoning effort setting in T3. Linear accepts
+  eight effort names: none, minimal, low, medium, high, xhigh, max and persistent. A T3 value outside
+  those, such as Claude's `ultrathink`, Codex's `ultra` or Amp's `auto`, cannot be chosen from
+  Linear; set it on the thread in T3. Before a session starts, Linear's picker shows the same effort
+  choices for every model; the chosen model's own choices appear once the session has started.
+- **Refreshing.** The worker keeps a copy of the model list. After you change models in T3, run
+  `t3-linear-worker doctor`; it tells you how to make the worker read the list again.
+- **Limit.** The worker accepts at most 100 models. With more, this program offers the first 100.
+
+## Settings
+
+> [!NOTE]
+> Planned. Names may change before the first release.
+
+Settings are environment variables. Put them in the `env` of the `t3` agent in the worker's settings,
+where `setup` writes them.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `T3CODE_HOME` | `~/.t3` | T3 Code's data folder. Read the same way T3 reads it. |
+| `T3_LINEAR_T3_BIN` | found automatically | Full path to T3's `t3` command, when it is not found in T3's folder or on `PATH`. |
+| `T3_LINEAR_MODELS` | `favorites` | `favorites` shows the models marked as favourites in T3. `all` shows every model T3 lists. |
+| `T3_LINEAR_RUNTIME_MODE` | `full-access` | T3's runtime mode for new threads: the setting that decides what the agent may do without asking you first. See [Security](#security). |
+| `T3_LINEAR_WORKER_INSTRUCTIONS` | `forward` | `forward` passes the worker's instructions to the T3 agent unchanged. `none` sends only your message. |
+
+## Security
+
+- **Full access by default.** T3 threads started from Linear run in T3's full-access mode, because T3's
+  approval requests cannot be answered from outside T3. This overrides the worker's own default of
+  asking before risky actions. Text from Linear issues and comments becomes the agent's instructions.
+  Set `T3_LINEAR_RUNTIME_MODE` to change this.
+- **Sign-in.** This program signs in to T3 with a one-time pairing code and receives a full-access
+  token for all your T3 projects, which T3 accepts for 30 days. The token stays in memory and is never
+  written to disk. This program revokes it when the worker closes the session normally; if the worker
+  stops the program first, the token stays valid until it expires.
+- **Local only.** It talks to T3 only on your own machine, and refuses to send the pairing code or
+  token to an address that is not a loopback address.
+- **The worker's checks.** The worker starts this program about every ten minutes to check that it
+  is available. Those checks do not sign in to T3. When the worker reads the model list, this program
+  does sign in, reads the list and signs out.
+
+## Known limits
+
+- Linear's own session tools are not available to the T3 agent: Linear child agents, Linear uploads
+  and the connectors you set up in Linear. The T3 agent has T3's own tools instead, including T3
+  subagents.
+- Images attached to a Linear message are planned to reach the T3 thread. Other attached files are not.
+- A follow-up sent from Linear while T3 is working is delivered when the current turn ends.
+- By default, turns you start by typing in T3 do not appear in Linear. An optional setting is planned
+  to show them, as quoted agent text rather than messages from you.
+- After you press Stop in Linear, activity in T3 is not shown in Linear until your next Linear message.
+- When the worker updates itself or your computer sleeps, the worker stops the running turn, and this
+  program interrupts the T3 run too.
+- After about ten minutes without activity the worker closes its side of the session. The T3 thread
+  keeps going, and the next Linear message reconnects it.
+- If the worker starts before T3 Code, for example after a reboot, Linear shows the `t3` agent as
+  signed out and checks again after a delay of up to ten minutes.
+- The worker keeps a copy of the model list; see [Models](#models).
+
+## Roadmap
+
+- [ ] Sign-in, live model list and `doctor`
+- [ ] Linear to T3: messages in, activity streamed back
+- [ ] Stop, follow-ups, reconnecting after a restart, and images
+- [ ] Optional: show turns started in T3 in Linear, and pass T3's questions to Linear
+- [ ] Packaging, setup, documentation, macOS check and Windows in automated tests
+
+Tests will replay message sequences recorded from a real Linear worker against a stand-in T3.
+
+## Built with
+
+TypeScript and [Effect](https://effect.website), managed with pnpm. The repository will follow the
+[Resnovas house rules](https://github.com/Resnovas/.github): its governance files, checks and
+contribution policy will be synced from there once it joins the house sync.
+
+## Contributing
+
+Read the [contributing guide](https://github.com/Resnovas/.github/blob/main/CONTRIBUTING.md) and the
+[AI contribution policy](https://github.com/Resnovas/.github/blob/main/AI_POLICY.md) before opening a
+pull request. Commits need a Developer Certificate of Origin sign-off.
+
+## Licence
+
+[FCL-1.0-MIT](https://fcl.dev) (Fair Core License). You can use, change and share the code for any
+purpose except making it available in a commercial product or service that competes with it. Each
+release becomes available under the MIT licence two years after it is published. The licence file
+arrives with the first house sync.
+
+## Not affiliated
+
+This is an independent project. It is not made, endorsed or supported by Linear or by the makers of
+T3 Code. Linear and T3 Code are the names of their owners' products, used here only to say what this
+project works with.
