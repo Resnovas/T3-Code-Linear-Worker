@@ -10,10 +10,10 @@ This is an independent project. It is not made or endorsed by Linear or by the m
 [![Built with Effect](https://img.shields.io/badge/built%20with-Effect-black)](https://effect.website)
 
 > [!IMPORTANT]
-> This project is in development and has no release yet. Everything below describes the planned first
-> release: what it does, how it works, the commands and the settings. None of it has been built or
-> tested as a whole yet. The design comes from tests against T3 Code 0.1.15 and Linear's local coding
-> worker build 818.1.
+> This project is in development and has no release yet. This build signs in to T3 Code, offers T3's
+> models to Linear's picker, answers the worker's availability checks and has the `doctor` command.
+> It does not run sessions yet: everything else below describes the planned first release. The design
+> comes from tests against T3 Code 0.1.15 and Linear's local coding worker build 818.1.
 
 ## What it does
 
@@ -75,10 +75,19 @@ that ID, so a session can reconnect after a restart.
 - Linux. macOS and Windows are planned: macOS will be tested by hand, and Windows will be checked by
   automated tests until someone tests it by hand.
 
+## Commands
+
+| Command | Status | What it does |
+| --- | --- | --- |
+| `t3-linear-worker` | In this build, partly | Speaks ACP on standard input and output for the worker. It answers the worker's checks and model list requests; sessions are planned. |
+| `t3-linear-worker doctor` | In this build | Checks your setup and changes nothing. See below. |
+| `t3-linear-worker doctor --print-target` | In this build | Prints the `t3` agent entry for the worker's settings, with the full paths to Node.js and this program. It does not write it. |
+| `t3-linear-worker setup` | Planned | Writes that entry and the known checkouts, asking first. |
+
 ## Install and set up
 
 > [!NOTE]
-> Planned. The package is not published yet.
+> Planned. The package is not published yet, and `setup` is not built yet.
 
 1. Install the package:
 
@@ -102,7 +111,9 @@ that ID, so a session can reconnect after a restart.
      places a session can run directly; a session started that way works in your own checkout.
    - Checks T3's storage cleanup rules. When those rules are on, T3 can remove any thread's worktree,
      including the worktrees the worker created: when the thread is deleted, when its branch is
-     merged, or after a set number of days. Setup tells you which rules are on for your projects.
+     merged, or after a set number of days. Setup warns you and names the rules that are on, globally
+     and for each project. Keeping them on is your choice: setup never changes T3's settings. To keep
+     the worktrees of Linear sessions, turn the rules off in T3's storage settings.
    - Signs in to T3 once to check the connection, then signs out.
 
 3. In Linear, start an agent session and pick the `t3` agent and a model. On a branch other than the
@@ -114,8 +125,13 @@ To check everything later:
 t3-linear-worker doctor
 ```
 
-`doctor` changes nothing. It reports whether T3 is reachable, whether the worker can start this
-program, which models this program offers to Linear, and any setting that needs attention.
+`doctor` changes nothing. It checks that T3 is running on a loopback address, that the `t3` command
+can be found, and that a sign-in works and its token is revoked afterwards. It lists the models this
+program offers to Linear and any it left out. It reads the worker's settings, without changing them,
+to check for a `t3` agent with full paths and for T3 project folders missing from the known
+checkouts. It warns about T3's worktree cleanup rules, as setup does. It never prints a token, and
+exits with code 1 when a check fails. The [doctor guide](docs/doctor.md) shows sample output, every
+setting and fixes for common failures.
 
 ## Models
 
@@ -134,8 +150,10 @@ date.
 - **Effort.** Linear's effort slider maps to the model's reasoning effort setting in T3. Linear accepts
   eight effort names: none, minimal, low, medium, high, xhigh, max and persistent. A T3 value outside
   those, such as Claude's `ultrathink`, Codex's `ultra` or Amp's `auto`, cannot be chosen from
-  Linear; set it on the thread in T3. Before a session starts, Linear's picker shows the same effort
-  choices for every model; the chosen model's own choices appear once the session has started.
+  Linear; set it on the thread in T3. Before a session starts, Linear's picker shows one effort list
+  for every model: each effort that any of the models has. That list is approximate, because a model
+  can be offered an effort it does not have. The chosen model's own choices appear once the session
+  has started.
 - **Refreshing.** The worker keeps a copy of the model list. After you change models in T3, run
   `t3-linear-worker doctor`; it tells you how to make the worker read the list again.
 - **Limit.** The worker accepts at most 100 models. With more, this program offers the first 100.
@@ -143,7 +161,8 @@ date.
 ## Settings
 
 > [!NOTE]
-> Planned. Names may change before the first release.
+> This build reads `T3CODE_HOME`, `T3_LINEAR_T3_BIN` and `T3_LINEAR_MODELS`. The other two are
+> planned. Names may change before the first release.
 
 Settings are environment variables. Put them in the `env` of the `t3` agent in the worker's settings,
 where `setup` writes them.
@@ -164,10 +183,13 @@ where `setup` writes them.
   Set `T3_LINEAR_RUNTIME_MODE` to change this.
 - **Sign-in.** This program signs in to T3 with a one-time pairing code and receives a full-access
   token for all your T3 projects, which T3 accepts for 30 days. The token stays in memory and is never
-  written to disk. This program revokes it when the worker closes the session normally; if the worker
-  stops the program first, the token stays valid until it expires.
+  written to disk. This program revokes it when the worker closes the session or closes the program's
+  input, even while the model list is still loading; if the worker kills the program first, the token
+  stays valid until it expires.
 - **Local only.** It talks to T3 only on your own machine, and refuses to send the pairing code or
-  token to an address that is not a loopback address.
+  token to an address that is not a loopback address. It sends to `127.0.0.1` in place of
+  `localhost`, so the name is never looked up. It trusts T3's runtime file only when the process it
+  names is running as you and started before the file was written.
 - **The worker's checks.** The worker starts this program about every ten minutes to check that it
   is available. Those checks do not sign in to T3. When the worker reads the model list, this program
   does sign in, reads the list and signs out.
@@ -192,32 +214,32 @@ where `setup` writes them.
 
 ## Roadmap
 
-- [ ] Sign-in, live model list and `doctor`
+- [x] Sign-in, live model list and `doctor`
 - [ ] Linear to T3: messages in, activity streamed back
 - [ ] Stop, follow-ups, reconnecting after a restart, and images
 - [ ] Optional: show turns started in T3 in Linear, and pass T3's questions to Linear
 - [ ] Packaging, setup, documentation, macOS check and Windows in automated tests
 
-Tests will replay message sequences recorded from a real Linear worker against a stand-in T3.
+Tests replay synthetic message sequences, shaped like a real Linear worker's, against a stand-in T3
+that runs inside the test.
 
 ## Built with
 
-TypeScript and [Effect](https://effect.website), managed with pnpm. The repository will follow the
+TypeScript and [Effect](https://effect.website), managed with pnpm. The repository follows the
 [Resnovas house rules](https://github.com/Resnovas/.github): its governance files, checks and
-contribution policy will be synced from there once it joins the house sync.
+contribution policy are synced from there.
 
 ## Contributing
 
-Read the [contributing guide](https://github.com/Resnovas/.github/blob/main/CONTRIBUTING.md) and the
-[AI contribution policy](https://github.com/Resnovas/.github/blob/main/AI_POLICY.md) before opening a
-pull request. Commits need a Developer Certificate of Origin sign-off.
+Read the [contributing guide](CONTRIBUTING.md) and the [AI contribution policy](AI_POLICY.md) before
+opening a pull request. Commits need a Developer Certificate of Origin sign-off.
 
 ## Licence
 
 [FCL-1.0-MIT](https://fcl.dev) (Fair Core License). You can use, change and share the code for any
 purpose except making it available in a commercial product or service that competes with it. Each
-release becomes available under the MIT licence two years after it is published. The licence file
-arrives with the first house sync.
+release becomes available under the MIT licence two years after it is published. The full terms are
+in [LICENSE](LICENSE).
 
 ## Not affiliated
 

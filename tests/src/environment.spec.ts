@@ -1,0 +1,55 @@
+/**
+ * @file tests/src/environment.spec.ts
+ *
+ * Copyright 2026 Jonathan Stevens trading as Resnovas. All rights reserved.
+ * Licensed under the Fair Core License, Version 1.0, MIT Future License
+ * (FCL-1.0-MIT); see LICENSE. You may not move, change, disable or circumvent
+ * the licence key functionality, or modify any part of the software that the
+ * licence key protects.
+ *
+ * Contributions are made under the Developer Certificate of Origin (DCO.md) and
+ * the Contributing Guidelines (CONTRIBUTING.md), subject to the Code of Conduct
+ * (CODE_OF_CONDUCT.md) and the Cooperation Commitment (COOPERATION_COMMITMENT.md).
+ *
+ * DELETING THIS NOTICE AUTOMATICALLY VOIDS YOUR LICENSE.
+ */
+
+import { describe, expect, it } from '@effect/vitest'
+import { ConfigProvider, Effect, Option } from 'effect'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { homeDirectory, modelsMode, searchPath, t3BinaryOverride, t3HomeDirectory } from '../../src/environment.js'
+
+const withVariables = (entries: ReadonlyArray<readonly [string, string]>) => Effect.withConfigProvider(ConfigProvider.fromMap(new Map(entries)))
+
+describe('environment', () => {
+  it.effect('finds the home folder from HOME, then USERPROFILE, then the system', () =>
+    Effect.gen(function* () {
+      expect(yield* homeDirectory.pipe(withVariables([['HOME', '/synthetic/home']]))).toBe('/synthetic/home')
+      expect(yield* homeDirectory.pipe(withVariables([['USERPROFILE', 'C:\\Users\\synthetic']]))).toBe('C:\\Users\\synthetic')
+      expect(yield* homeDirectory.pipe(withVariables([]))).toBe(homedir())
+    }))
+
+  it.effect('uses T3CODE_HOME when set and ~/.t3 otherwise', () =>
+    Effect.gen(function* () {
+      expect(yield* t3HomeDirectory.pipe(withVariables([['T3CODE_HOME', '/synthetic/t3']]))).toBe('/synthetic/t3')
+      expect(yield* t3HomeDirectory.pipe(withVariables([['HOME', '/synthetic/home'], ['T3CODE_HOME', '']]))).toBe(join('/synthetic/home', '.t3'))
+    }))
+
+  it.effect('reads the binary override and the search path', () =>
+    Effect.gen(function* () {
+      expect(yield* t3BinaryOverride.pipe(withVariables([['T3_LINEAR_T3_BIN', '/synthetic/t3']]))).toStrictEqual(Option.some('/synthetic/t3'))
+      expect(yield* t3BinaryOverride.pipe(withVariables([]))).toStrictEqual(Option.none())
+      const separator = process.platform === 'win32' ? ';' : ':'
+      expect(yield* searchPath.pipe(withVariables([['PATH', ['/a', '', '/b'].join(separator)]]))).toStrictEqual(['/a', '/b'])
+      expect(yield* searchPath.pipe(withVariables([['Path', '/c']]))).toStrictEqual(['/c'])
+      expect(yield* searchPath.pipe(withVariables([]))).toStrictEqual([])
+    }))
+
+  it.effect('offers favourites unless T3_LINEAR_MODELS is all', () =>
+    Effect.gen(function* () {
+      expect(yield* modelsMode.pipe(withVariables([]))).toBe('favorites')
+      expect(yield* modelsMode.pipe(withVariables([['T3_LINEAR_MODELS', ' ALL ']]))).toBe('all')
+      expect(yield* modelsMode.pipe(withVariables([['T3_LINEAR_MODELS', 'everything']]))).toBe('favorites')
+    }))
+})

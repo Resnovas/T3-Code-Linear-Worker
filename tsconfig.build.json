@@ -1,0 +1,12 @@
+{
+  // Compiles the program alone to dist/, the files the package ships.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "src",
+    "outDir": "dist",
+    "sourceMap": true,
+    "noEmitOnError": true
+  },
+  "include": ["src"]
+}

@@ -1,0 +1,59 @@
+{
+  "name": "@resnovas/t3-code-linear-worker",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Run the agent sessions that Linear's local coding worker dispatches inside T3 Code.",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "Jonathan Stevens T/A Resnovas <hello@resnovas.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Resnovas/T3-Code-Linear-Worker.git"
+  },
+  "type": "module",
+  "packageManager": "pnpm@12.4.2",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "t3-linear-worker": "dist/bin.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "prepare": "effect-language-service patch",
+    "setup": "pnpm install && node tools/dev/surfaces.mjs install",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint .",
+    "test": "vitest run --coverage",
+    "test:affected": "node scripts/test-affected.ts",
+    "headers": "node tools/license/check-headers.mjs",
+    "headers:fix": "node tools/license/check-headers.mjs --fix",
+    "ai-docs": "node tools/ai-docs/docgen.mjs",
+    "ai-docs:check": "node tools/ai-docs/docgen.mjs --check",
+    "verify:static": "node --run lint && node --run typecheck && node --run headers && node --run ai-docs:check && node tools/verification/docs-budget.mjs",
+    "verify": "node --run verify:static && node --run test && node --run build",
+    "check": "node --run verify",
+    "cli": "node dist/bin.js"
+  },
+  "dependencies": {
+    "@effect/cli": "0.77.2",
+    "@effect/platform": "0.97.4",
+    "@effect/platform-node": "0.108.4",
+    "@effect/printer": "0.51.0",
+    "@effect/printer-ansi": "0.51.0",
+    "effect": "3.22.6"
+  },
+  "devDependencies": {
+    "@effect/language-service": "0.87.5",
+    "@effect/vitest": "0.30.1",
+    "@types/node": "^24.0.0",
+    "@vitest/coverage-v8": "4.1.9",
+    "eslint": "10.15.0",
+    "eslint-plugin-jsdoc": "65.5.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "8.76.0",
+    "vitest": "4.1.9"
+  }
+}

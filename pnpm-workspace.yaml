@@ -1,0 +1,10 @@
+# A single package at the repository root. This file makes the checkout its own
+# pnpm workspace, so pnpm never adopts a workspace in a parent folder.
+packages:
+  - '.'
+allowBuilds:
+  # Optional native accelerators pulled in by @effect/platform-node. This
+  # program uses neither file watching nor MessagePack, so their build scripts
+  # are denied.
+  '@parcel/watcher': false
+  msgpackr-extract: false
