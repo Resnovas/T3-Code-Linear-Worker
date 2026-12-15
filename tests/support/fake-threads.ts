@@ -280,8 +280,11 @@ export const makeFakeThreads = (options: FakeThreadsOptions): FakeThreads => {
     },
   }
 
+  const handlerTable = new Map(Object.entries(handlers))
+
   const handle = (name: string, args: Record<string, unknown>) => {
-    const handler = handlers[name]
+    // A Map lookup, so a tool name such as `toString` never reaches an inherited method.
+    const handler = handlerTable.get(name)
     if (handler === undefined) return undefined
     if (name === 't3_project_list' && options.projects === undefined) return undefined
     calls.push({ name, args })
