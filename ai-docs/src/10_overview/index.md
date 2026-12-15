@@ -1,0 +1,28 @@
+## T3 Code Linear Worker
+
+A command-line program, `t3-linear-worker`, that Linear's local coding worker starts as a custom agent. It speaks the Agent Client Protocol (ACP) on standard input and output, and drives T3 Code through T3's MCP server on a loopback address. TypeScript, Effect 3, Node 24 or later, ESM, pnpm.
+
+What this build does:
+
+- `t3-linear-worker` with no arguments answers ACP. `initialize` advertises `mcpCapabilities.http` and session close and resume, and no prompt capabilities. A `session/new` is a real session only when its `mcpServers` contain `linear_workbench`; real sessions answer `-32603` "This build does not run sessions yet." The worker's sign-in probe (empty `clientCapabilities`) is answered from T3's runtime file alone and never signs in. Model discovery signs in, returns the session id and the full `configOptions`, and revokes the token on `session/close` before answering, or when standard input ends, even mid-discovery: input is read in its own fiber, so its end stops a discovery at once, except that a token request already sent is awaited for up to 3 seconds so its token can be revoked. The discovery answer's effort option lists every effort any model has, because the worker copies that one list to every model; `session/set_config_option` answers with the selected model's own efforts. A probe answers within 15 seconds: 9 for sign-in and models, up to 3 to finish a token step already sent, 3 for revocation.
+- `t3-linear-worker doctor` checks the setup and changes nothing; `doctor --print-target` prints the worker's `t3` target entry.
+
+Code map, all under `src/`:
+
+| Module | Role |
+| --- | --- |
+| `locator.ts` | Reads `<T3 home>/userdata/server-runtime.json` (`T3CODE_HOME`, else `~/.t3`, with home found as `os.homedir()` does: `USERPROFILE` first on Windows, `HOME` elsewhere). Trusts it only when the process is alive and this user's (`EPERM` counts as gone), did not start after the file was written (Linux `/proc`), and the origin is `127.0.0.1`, `[::1]` or `localhost`. `localhost` is pinned to `127.0.0.1`. |
+| `t3-binary.ts` | Finds `t3`: `T3_LINEAR_T3_BIN`, `<T3 home>/bin`, `~/.local/bin`, then `PATH`; on Windows `t3.exe`, `t3.cmd`, `t3.bat` only. A `.exe` starts directly; a `.cmd` or `.bat` runs through `cmd.exe` as one fully quoted command line, refused if a word holds `%`, a quote or a line break. Retries once with jitter. |
+| `sign-in.ts` | Register, pairing code from `t3 auth pairing create`, decision with PKCE S256, form-encoded token, revoke. The session is a scoped resource whose finaliser revokes the token, held as `Redacted` in memory only. The revoke request is made interruptible, because finalisers are not, so `REVOKE_LIMIT` (3 s) really bounds it. The token request is never cut off from outside once sent, as T3 may already have issued the token: it runs in a daemon fiber bounded by its own 10 s step limit. A sign-in stopped meanwhile waits up to `GRANT_LIMIT` (3 s) for the answer and revokes the token; a later answer is revoked in the background. |
+| `mcp.ts` | A minimal MCP client over HTTP: `initialize`, `tools/call`, JSON or server-sent event answers, no `Origin` header. |
+| `catalog.ts` | Pure: T3's `orchestrator_capabilities` to the worker's model and effort pickers. |
+| `t3-client.ts` | The `T3Client` service (`Context.Tag`) over the modules above; `T3Client.layer` is the live client. The agent and `doctor` depend on the tag, so tests can provide their own layer. |
+| `acp/` | JSON-RPC framing, `session/new` classification and the agent. |
+| `doctor.ts`, `cli.ts`, `bin.ts` | The `doctor` report, the `@effect/cli` commands and the entry point. |
+
+Rules that matter here:
+
+- Standard output carries ACP only. Logs and failures go to standard error.
+- Never print, log or store a T3 token, and never send it anywhere but the loopback origin.
+- `-32000` means "T3 Code is not running or refused the sign-in", and only on `session/new`. The worker reads it, and phrases such as "session not found" or "not logged in", as signed out, so no other answer may use them.
+- Fixtures are synthetic. The fake T3 in `tests/support/fake-t3.ts` implements the four OAuth endpoints and `/mcp` in process.

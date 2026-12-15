@@ -1,0 +1,32 @@
+{
+  // Type checks everything that is TypeScript: the program, its tests, the
+  // repository scripts, the ai-docs examples and the tool configs. The build
+  // uses tsconfig.build.json, which narrows this to src/.
+  "compilerOptions": {
+    "target": "es2024",
+    "lib": ["es2024"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": ["node"],
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "erasableSyntaxOnly": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        // Suggestions stay in the editor; only warnings and errors fail tsc.
+        "includeSuggestionsInTsc": false
+      }
+    ]
+  },
+  "include": ["src", "tests", "scripts", "ai-docs/src", "vitest.config.ts"]
+}
