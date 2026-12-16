@@ -18,7 +18,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { Effect, Option } from 'effect'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { missingCheckouts, readWorkerSettings, usesAbsolutePaths } from '../../src/worker-settings.js'
+import { gitFolders, missingCheckouts, readWorkerSettings, usesAbsolutePaths, workerSettingsPath } from '../../src/worker-settings.js'
 import { makeEmptyHomes } from '../support/fake-t3.js'
 import { platform } from '../support/platform.js'
 
@@ -42,6 +42,7 @@ describe('readWorkerSettings', () => {
       }))
       const settings = Option.getOrThrow(yield* read)
       expect(settings.path).toBe(join(homes.home, '.linear', 'local-coding-worker', 'config.json'))
+      expect(yield* workerSettingsPath.pipe(Effect.withConfigProvider(homes.config))).toBe(settings.path)
       expect(settings.t3Target).toStrictEqual({ enabled: true, backend: 'acp', executable: '/usr/bin/node', args: ['/opt/t3-linear-worker/dist/bin.js'] })
       expect(settings.knownCheckouts).toStrictEqual(['~/src'])
 
@@ -67,6 +68,29 @@ describe('missingCheckouts', () => {
     expect(missingCheckouts(['/synthetic/Src/one'], ['/synthetic/src'], '/synthetic/home', 'linux')).toStrictEqual(['/synthetic/Src/one'])
     expect(missingCheckouts(['/synthetic/home/x'], ['~\\'], '/synthetic/home', 'linux')).toStrictEqual(['/synthetic/home/x'])
   })
+
+  it('compares without regard to case on macOS, whose file names ignore case by default', () => {
+    expect(missingCheckouts(['/Users/Synthetic/Src/one', '/Users/synthetic/other/two'], ['~/src'], '/Users/synthetic', 'darwin')).toStrictEqual(['/Users/synthetic/other/two'])
+  })
+})
+
+describe('gitFolders', () => {
+  it.scoped('counts a folder with a .git folder or file as a checkout, and keeps the order', () =>
+    Effect.gen(function* () {
+      const homes = yield* makeEmptyHomes()
+      const folder = (name: string) => join(homes.home, name)
+      mkdirSync(join(folder('checkout'), '.git'), { recursive: true })
+      // A linked worktree has a .git file that points at the main checkout.
+      mkdirSync(folder('worktree'), { recursive: true })
+      writeFileSync(join(folder('worktree'), '.git'), 'gitdir: ' + join(folder('checkout'), '.git', 'worktrees', 'worktree') + '\n')
+      mkdirSync(folder('plain'), { recursive: true })
+      const folders = [folder('plain'), folder('checkout'), folder('missing'), folder('worktree')]
+      expect(yield* gitFolders(folders)).toStrictEqual({
+        checkouts: [folder('checkout'), folder('worktree')],
+        others: [folder('plain'), folder('missing')],
+      })
+      expect(yield* gitFolders([])).toStrictEqual({ checkouts: [], others: [] })
+    }).pipe(Effect.provide(platform)))
 })
 
 describe('usesAbsolutePaths', () => {

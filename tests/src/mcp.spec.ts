@@ -75,9 +75,10 @@ describe('MCP client', () => {
 
   it.scopedLive('reads answers sent as server-sent events and pages through projects', () =>
     Effect.gen(function* () {
-      const { connection } = yield* connected({ eventStream: true })
+      const { fake, connection } = yield* connected({ eventStream: true })
       const projects = yield* listProjects(connection)
       expect(projects.map((project) => project.id)).toStrictEqual(['project-one', 'project-two', 'project-three'])
+      expect(projects.map((project) => project.workspaceRoot)).toStrictEqual(['src/project-one', 'elsewhere/project-two', 'src/project-three'].map(fake.projectFolder))
     }).pipe(Effect.provide(platform)))
 
   it.scopedLive('turns tool failures and odd answers into McpCallFailed', () =>

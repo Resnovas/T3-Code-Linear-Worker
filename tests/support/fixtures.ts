@@ -88,7 +88,10 @@ export const capabilities = {
   ],
 }
 
-/** Two pages of `t3_project_list`, to exercise the cursor. */
+/**
+ * Two pages of `t3_project_list`, to exercise the cursor. The fake T3 serves
+ * each folder under its own temporary folder instead of `/synthetic/`.
+ */
 export const projectPages = [
   {
     projects: [

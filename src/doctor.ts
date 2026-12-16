@@ -21,7 +21,7 @@ import { homeDirectory, modelsMode } from './environment.js'
 import type { T3Project } from './mcp.js'
 import { T3Client } from './t3-client.js'
 import { activeWorktreeRules, readCleanupSettings } from './t3-settings.js'
-import { missingCheckouts, readWorkerSettings, usesAbsolutePaths } from './worker-settings.js'
+import { gitFolders, missingCheckouts, readWorkerSettings, usesAbsolutePaths } from './worker-settings.js'
 
 /**
  * The services `doctor` needs: the T3 Code client, and the file system for the
@@ -158,8 +158,10 @@ function reportWorkerSettings(report: Report, projects: Option.Option<ReadonlyAr
       if (Option.isNone(projects)) return report.add('info', 'T3 project folders were not checked against vcs.knownCheckouts, because T3 Code could not be asked.')
       const folders: Array<string> = []
       for (const project of projects.value) folders.push(project.workspaceRoot)
-      const missing = missingCheckouts(folders, settings.knownCheckouts, yield* homeDirectory)
-      if (missing.length === 0) return report.add('ok', 'Every T3 project folder is covered by vcs.knownCheckouts.')
+      const split = yield* gitFolders(folders)
+      if (split.others.length > 0) report.add('info', String(split.others.length) + ' T3 project folders are not Git checkouts, so they do not belong in vcs.knownCheckouts.')
+      const missing = missingCheckouts(split.checkouts, settings.knownCheckouts, yield* homeDirectory)
+      if (missing.length === 0) return report.add('ok', 'Every T3 project folder that is a Git checkout is covered by vcs.knownCheckouts.')
       report.add('warning', String(missing.length) + ' T3 project folders are not in vcs.knownCheckouts, so the worker cannot start sessions in them:')
       for (const folder of missing) report.detail(folder)
     },
@@ -309,3 +311,32 @@ export const doctorReport: Effect.Effect<DoctorReport, never, DoctorServices> = 
     return { lines: report.lines, failures }
   },
 )
+
+/**
+ * T3's storage cleanup lines, exactly as `doctor` prints them. `setup` shows
+ * them before it asks, and never changes T3's settings.
+ *
+ * @example
+ * ```ts
+ * import { NodeContext } from '@effect/platform-node'
+ * import { Effect } from 'effect'
+ * import { cleanupReport } from './doctor.js'
+ *
+ * const lines = Effect.runPromise(cleanupReport([]).pipe(Effect.provide(NodeContext.layer)))
+ * ```
+ * @param projects - T3's projects, used to name per-project rules.
+ * @returns An effect that gives the lines, each starting with a status word.
+ */
+export function cleanupReport(projects: ReadonlyArray<T3Project>): Effect.Effect<ReadonlyArray<string>, never, FileSystem.FileSystem> {
+  return Effect.suspend(
+    /**
+     * Starts an empty report for each run, so running the effect twice does not repeat lines.
+     *
+     * @returns An effect that fills the report and gives its lines.
+     */
+    () => {
+      const report = new Report()
+      return Effect.as(reportCleanup(report, Option.some(projects)), report.lines)
+    },
+  )
+}

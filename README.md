@@ -11,9 +11,10 @@ This is an independent project. It is not made or endorsed by Linear or by the m
 
 > [!IMPORTANT]
 > This project is in development and has no release yet. This build signs in to T3 Code, offers T3's
-> models to Linear's picker, answers the worker's availability checks and has the `doctor` command.
-> It does not run sessions yet: everything else below describes the planned first release. The design
-> comes from tests against T3 Code 0.1.15 and Linear's local coding worker build 818.1.
+> models to Linear's picker, answers the worker's availability checks and has the `doctor` and
+> `setup` commands. It does not run sessions yet: everything else below describes the planned first
+> release. The design comes from tests against T3 Code 0.1.15 and Linear's local coding worker build
+> 818.1.
 
 ## What it does
 
@@ -82,12 +83,12 @@ that ID, so a session can reconnect after a restart.
 | `t3-linear-worker` | In this build, partly | Speaks ACP on standard input and output for the worker. It answers the worker's checks and model list requests; sessions are planned. |
 | `t3-linear-worker doctor` | In this build | Checks your setup and changes nothing. See below. |
 | `t3-linear-worker doctor --print-target` | In this build | Prints the `t3` agent entry for the worker's settings, with the full paths to Node.js and this program. It does not write it. |
-| `t3-linear-worker setup` | Planned | Writes that entry and the known checkouts, asking first. |
+| `t3-linear-worker setup` | In this build | Writes that entry and the missing known checkouts to the worker's settings, after showing the plan and asking. Options `--yes`, `--dry-run`, `--remove` and `--name`. See below. |
 
 ## Install and set up
 
 > [!NOTE]
-> Planned. The package is not published yet, and `setup` is not built yet.
+> The package is not published yet. `setup` is in this build.
 
 1. Install the package:
 
@@ -101,11 +102,15 @@ that ID, so a session can reconnect after a restart.
    t3-linear-worker setup
    ```
 
-   Setup does four things, and asks before each change:
+   Setup checks T3 the way `doctor` does, shows every change it will make, and asks one yes or no
+   question before it writes anything:
 
+   - Signs in to T3 once to check the connection and read your projects, then signs out. If T3 is
+     not usable, setup stops and changes nothing.
    - Adds a custom agent named `t3` to the worker's settings, using the full paths to Node.js and this
-     program. The worker starts agents without a shell, so a bare command name may not be found.
-   - Adds the folders of your T3 projects to the worker's list of known checkouts. When a project's
+     program. The worker starts agents without a shell, so a bare command name may not be found. An
+     existing `t3` entry is replaced, and the plan shows how it differs; its `env` is kept.
+   - Adds the folders of your T3 projects that are Git checkouts to the worker's list of known checkouts. When a project's
      remote matches the repository in Linear, the worker creates session worktrees from that folder,
      and the session appears under your existing T3 project. The worker also offers these folders as
      places a session can run directly; a session started that way works in your own checkout.
@@ -114,7 +119,13 @@ that ID, so a session can reconnect after a restart.
      merged, or after a set number of days. Setup warns you and names the rules that are on, globally
      and for each project. Keeping them on is your choice: setup never changes T3's settings. To keep
      the worktrees of Linear sessions, turn the rules off in T3's storage settings.
-   - Signs in to T3 once to check the connection, then signs out.
+
+   Before it writes, setup copies the settings file to `config.json.bak-<time>` beside it, and it
+   changes nothing else in the file. The worker picks up the change without a restart. `--dry-run`
+   prints the plan and stops; `--yes` skips the question, which scripts need, because without a
+   terminal setup does not ask and exits with code 1. `setup --remove` takes the `t3` entry out
+   again, with the same question and backup. The [setup guide](docs/setup.md) shows sample output,
+   every option and how to undo a change.
 
 3. In Linear, start an agent session and pick the `t3` agent and a model. On a branch other than the
    default, the worker asks you to trust the branch before it starts a custom agent.
@@ -164,8 +175,8 @@ date.
 > This build reads `T3CODE_HOME`, `T3_LINEAR_T3_BIN` and `T3_LINEAR_MODELS`. The other two are
 > planned. Names may change before the first release.
 
-Settings are environment variables. Put them in the `env` of the `t3` agent in the worker's settings,
-where `setup` writes them.
+Settings are environment variables. Put them in the `env` of the `t3` agent in the worker's settings.
+`setup` keeps that `env` when it replaces the entry.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
@@ -218,7 +229,8 @@ where `setup` writes them.
 - [ ] Linear to T3: messages in, activity streamed back
 - [ ] Stop, follow-ups, reconnecting after a restart, and images
 - [ ] Optional: show turns started in T3 in Linear, and pass T3's questions to Linear
-- [ ] Packaging, setup, documentation, macOS check and Windows in automated tests
+- [x] `setup`, which writes the worker's settings after asking
+- [ ] Packaging, documentation, macOS check and Windows in automated tests
 
 Tests replay synthetic message sequences, shaped like a real Linear worker's, against a stand-in T3
 that runs inside the test.

@@ -15,11 +15,11 @@
  */
 
 import { Command, Options } from '@effect/cli'
-import { FileSystem } from '@effect/platform'
 import { NodeStream } from '@effect/platform-node'
 import { Console, Effect, Stream } from 'effect'
 import { runAgent } from './acp/agent.js'
 import { doctorReport } from './doctor.js'
+import { setupCommand, thisProgramTarget } from './setup.js'
 import { VERSION } from './version.js'
 
 /**
@@ -53,15 +53,12 @@ const agentOnStdio = runAgent(Stream.decodeText(NodeStream.stdin), writeLine)
  */
 const printTarget = Effect.gen(
   /**
-   * Resolves the script path and prints the entry.
+   * Builds the entry setup would write and prints it.
    *
    * @returns Nothing.
    */
   function* () {
-    const fs = yield* FileSystem.FileSystem
-    const script = yield* fs.realPath(process.argv[1] ?? '')
-    const target = { t3: { enabled: true, backend: 'acp', executable: process.execPath, args: [script] } }
-    yield* Console.log(JSON.stringify(target, null, 2))
+    yield* Console.log(JSON.stringify({ t3: yield* thisProgramTarget }, null, 2))
   },
 )
 
@@ -119,11 +116,11 @@ const root = Command.make(
   () => agentOnStdio,
 ).pipe(
   Command.withDescription('Run Linear agent sessions in T3 Code. With no arguments, speaks ACP on standard input and output.'),
-  Command.withSubcommands([doctor]),
+  Command.withSubcommands([doctor, setupCommand]),
 )
 
 /**
- * The command-line program: the ACP agent with no arguments, or `doctor`.
+ * The command-line program: the ACP agent with no arguments, `doctor` or `setup`.
  *
  * @example
  * ```ts
