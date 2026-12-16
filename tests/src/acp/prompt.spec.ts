@@ -78,14 +78,12 @@ describe('buildMessage', () => {
     expect(buildMessage([input], 'forward')).toStrictEqual({ message: 'Context: https://example.test/1\n\nFix it.', title: 'Fix it.' })
   })
 
-  it('only treats a first text block as instructions', () => {
+  it('only treats a first text block as instructions, and leaves attachments to the upload', () => {
     const image = { type: 'image', data: 'AAAA', mimeType: 'image/png' }
-    expect(buildMessage([image, instructions, input], 'forward').message).toBe(
-      '[An attachment was left out: this agent does not take image yet.]\n\nFollow the house rules.\n\nContext: https://example.test/1\n\nFix it.',
-    )
+    expect(buildMessage([image, instructions, input], 'forward').message).toBe('Follow the house rules.\n\nContext: https://example.test/1\n\nFix it.')
   })
 
-  it('turns links and text resources into text, and says what else was left out', () => {
+  it('turns links and text resources into text, and says what else was left out besides attachments', () => {
     const blocks = [
       { type: 'text', text: 'See these.' },
       { type: 'resource_link', uri: 'https://example.test/spec', name: 'spec' },
@@ -101,7 +99,6 @@ describe('buildMessage', () => {
         'See these.',
         'https://example.test/spec',
         'Notes inside.',
-        '[An attachment was left out: this agent does not take files yet.]',
         '[An attachment was left out: this agent does not take audio yet.]',
         '[An attachment was left out: this agent does not take unknown yet.]',
         '[An attachment was left out: this agent does not take unknown yet.]',

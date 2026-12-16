@@ -17,7 +17,7 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Effect, Fiber, Option, Redacted, TestClock } from 'effect'
 import { locateT3 } from '../../src/locator.js'
-import { callTool, connectMcp, eventData, findAnswer, listProjects, readCapabilities, toolFailure } from '../../src/mcp.js'
+import { callTool, CONNECTION_DROPPED, connectionCode, connectMcp, eventData, findAnswer, listProjects, readCapabilities, SESSION_EXPIRED, toolFailure, UNREACHABLE } from '../../src/mcp.js'
 import { signIn } from '../../src/sign-in.js'
 import { CLIENT_NAME, VERSION } from '../../src/version.js'
 import { type FakeT3Options, makeFakeT3 } from '../support/fake-t3.js'
@@ -31,6 +31,17 @@ describe('eventData', () => {
       'tail',
     ])
     expect(eventData('')).toStrictEqual([])
+  })
+})
+
+describe('connectionCode', () => {
+  it('tells a connection that was never made apart from one that broke after the request may have arrived', () => {
+    const failure = (code: unknown) => Object.assign(new Error('Synthetic.'), { code })
+    expect(['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'EADDRNOTAVAIL', 'EAI_AGAIN'].map((code) => connectionCode(failure(code)))).toStrictEqual(Array(6).fill(UNREACHABLE))
+    expect(connectionCode(failure('ECONNRESET'))).toBe(CONNECTION_DROPPED)
+    expect(connectionCode(failure(7))).toBe(CONNECTION_DROPPED)
+    expect(connectionCode(new Error('Synthetic.'))).toBe(CONNECTION_DROPPED)
+    expect(connectionCode(undefined)).toBe(CONNECTION_DROPPED)
   })
 })
 
@@ -104,6 +115,15 @@ describe('MCP client', () => {
       expect(refused.message).toBe('T3 Code answered the MCP call initialize with status 401.')
       const silent = yield* Effect.flip(connectMcp({ origin: 'http://127.0.0.1:9', token: Redacted.make('synthetic-unknown') }))
       expect(silent.message).toBe('T3 Code did not answer the MCP call initialize.')
+    }).pipe(Effect.provide(platform)))
+
+  it.scopedLive('tells a conversation T3 no longer knows, and a refused connection, by their codes', () =>
+    Effect.gen(function* () {
+      const { connection, fake } = yield* connected()
+      fake.forgetConversations()
+      expect((yield* Effect.flip(callTool(connection, 'orchestrator_capabilities', {}))).code).toBe(SESSION_EXPIRED)
+      const silent = yield* Effect.flip(connectMcp({ origin: 'http://127.0.0.1:9', token: Redacted.make('synthetic-unknown') }))
+      expect(silent.code).toBe(UNREACHABLE)
     }).pipe(Effect.provide(platform)))
 
   it.scopedLive('fails when an answer is cut off half way', () =>

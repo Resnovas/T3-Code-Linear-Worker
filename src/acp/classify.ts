@@ -81,3 +81,24 @@ export function classifySessionNew(clientCapabilities: unknown, params: unknown)
   if (isRecord(clientCapabilities) && Object.keys(clientCapabilities).length === 0) return 'sign-in-probe'
   return 'model-discovery'
 }
+
+/**
+ * Tells whether the worker takes form questions: it advertised
+ * `elicitation.form` in its client capabilities on `initialize`. Only then are
+ * T3's questions put to it with `elicitation/create`.
+ *
+ * @example
+ * ```ts
+ * import { takesForms } from './classify.js'
+ *
+ * takesForms({ elicitation: { form: {} } }) // => true
+ * takesForms({}) // => false
+ * ```
+ * @param clientCapabilities - The client capabilities from `initialize`, if it was received.
+ * @returns True when form questions may be sent.
+ */
+export function takesForms(clientCapabilities: unknown): boolean {
+  if (!isRecord(clientCapabilities)) return false
+  const elicitation = clientCapabilities['elicitation']
+  return isRecord(elicitation) && isRecord(elicitation['form'])
+}

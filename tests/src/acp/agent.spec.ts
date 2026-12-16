@@ -121,7 +121,7 @@ describe('ACP agent', () => {
         protocolVersion: 1,
         agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { close: {}, resume: {} } },
       })
-      expect(answers[0]?.result?.['agentCapabilities']).not.toHaveProperty('promptCapabilities')
+      expect(answers[0]?.result?.['agentCapabilities']).toHaveProperty('promptCapabilities', { image: true })
       const opened = answers[1]
       expect(opened?.result?.['sessionId']).toMatch(/^models-/)
       expect(((opened?.result?.['configOptions'] ?? []) as Array<{ id: string; category: string }>).map((option) => [option.id, option.category]))
@@ -353,6 +353,8 @@ describe('ACP agent', () => {
         capabilities: () => Effect.die('unused'),
         projects: () => Effect.die('unused'),
         call: () => Effect.die('unused'),
+        upload: () => Effect.die('unused'),
+        revoke: () => Effect.die('unused'),
       })
       const answers: Array<Answer> = []
       yield* runAgent(Stream.make([initialize(1, {}), sessionNew(2), initialize(3, discoveryCapabilities), sessionNew(4)].map((message) => JSON.stringify(message)).join('\n') + '\n'), (line) =>

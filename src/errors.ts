@@ -113,6 +113,19 @@ export class McpCallFailed extends Data.TaggedError('McpCallFailed')<{
 export class SessionFailed extends Data.TaggedError('SessionFailed')<{ readonly message: string }> {}
 
 /**
+ * A resumed session's T3 thread is gone, or cannot carry on and could not be
+ * replaced, so the worker must start a new session. The message says why.
+ *
+ * @example
+ * ```ts
+ * import { ThreadGone } from './errors.js'
+ *
+ * new ThreadGone({ message: 'The T3 thread for this session was not found.' })._tag // => 'ThreadGone'
+ * ```
+ */
+export class ThreadGone extends Data.TaggedError('ThreadGone')<{ readonly message: string }> {}
+
+/**
  * The worker closed standard input while a request was still being answered,
  * so the work was stopped and any sign-in it held was revoked.
  *

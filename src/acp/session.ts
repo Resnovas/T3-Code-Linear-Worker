@@ -19,8 +19,9 @@ import { Clock, Deferred, Duration, Effect, Either, Exit, Fiber, FiberSet, Optio
 import { randomUUID } from 'node:crypto'
 import { type Catalog, initialSelection, type Selection, selectionForThreadModel, threadModelFor } from '../catalog.js'
 import { instructionsMode, runtimeMode } from '../environment.js'
-import { type McpCallFailed, SessionFailed } from '../errors.js'
-import type { McpConnection, T3Project } from '../mcp.js'
+import { McpCallFailed, SessionFailed, ThreadGone } from '../errors.js'
+import { CONNECTION_DROPPED, type T3Project } from '../mcp.js'
+import { connectionOf, isConnectionLost, linkCall, STOPPED_ANSWERING, type T3Link } from '../reconnect.js'
 import { T3Client } from '../t3-client.js'
 import {
   configureThread,
@@ -28,22 +29,27 @@ import {
   interruptRun,
   launchThread,
   listThreads,
+  prepareUpload,
   readActivity,
   readItemText,
   readThread,
   readThreadModel,
   renameThread,
+  sendAttachments,
   sendMessage,
   TERMINAL_RUN_STATUSES,
   type Timeline,
   type TimelineItem,
-  type ToolCall,
+  type UploadedAttachment,
   waitForRun,
   type WorkspaceStrategy,
 } from '../threads.js'
+import { uploadAddress } from '../uploads.js'
 import { projectTitle, realPath, resolveWorkspace, samePath, type Workspace, workspaceStrategy } from '../workspace.js'
+import { leftOut, type PlannedUpload, planAttachments } from './attachments.js'
+import { type Ask, checkQuestions, type DeskCheck, hasOpenForms, makeDesk, type QuestionDesk, takeAnswered } from './pending.js'
 import { buildMessage, type InstructionsMode, PLACEHOLDER_TITLE } from './prompt.js'
-import { advanceCursor, closeOpenTools, emptyRelay, isFinished, needsWholeText, type RelayState, relayItem, sentence, type SessionUpdate } from './relay.js'
+import { advanceCursor, closeOpenTools, emptyRelay, isFinished, needsWholeText, readAgainById, type RelayState, relayItem, sentence, type SessionUpdate, threadLink } from './relay.js'
 
 // A real Linear session is one T3 thread. Opening it finds or makes the T3
 // project for the folder and an empty thread in it; each prompt sends one
@@ -87,6 +93,25 @@ const WAITING_SENTENCE = 'T3 Code is waiting for an approval or an answer in the
 /** The sentence for a message queued behind a run that waits on an approval or an answer in T3. */
 const QUEUED_SENTENCE = 'The message is queued in T3 Code behind a run that is waiting for an approval or an answer; answer it in T3 Code, and the message runs after it there.'
 
+/** The sentence for a question the worker's form left unanswered, which T3 cannot be told to drop. */
+const QUESTION_SENTENCE = 'T3 Code is still waiting for an answer to its question; answer it in T3 Code, then send another message here.'
+
+/** The most uploads of one attachment, when T3 lets its upload address expire or does not answer at it. */
+const UPLOAD_TRIES = 3
+
+/**
+ * Adds the thread's address to a sentence that sends the user to T3, when T3
+ * gives an `https` address for it.
+ *
+ * @param text - The sentence.
+ * @param thread - The thread as last read.
+ * @returns The sentence, with the address when there is one.
+ */
+function withLink(text: string, thread: Timeline['thread']): string {
+  const link = threadLink(thread.link)
+  return link === undefined ? text : text + ' The thread is at ' + link + ' .'
+}
+
 /**
  * T3 Code signed in, with the MCP conversation and the model list it offers.
  *
@@ -98,8 +123,8 @@ const QUEUED_SENTENCE = 'The message is queued in T3 Code behind a run that is w
  * ```
  */
 export interface LoadedT3 {
-  /** The MCP conversation, signed in for as long as the session scope stays open. */
-  readonly connection: McpConnection
+  /** The link to T3, signed in for as long as the session scope stays open, and signed in again when T3 restarts. */
+  readonly link: T3Link
   /** The models the worker is offered. */
   readonly catalog: Catalog
 }
@@ -125,6 +150,8 @@ export interface OpenedThread {
   readonly instructions: InstructionsMode
   /** Whether the thread still has the placeholder title. */
   readonly placeholder: boolean
+  /** A sentence the next prompt relays first, such as why the session moved to a new thread. */
+  readonly notice?: string
 }
 
 /**
@@ -144,12 +171,14 @@ export interface ThreadSession {
   readonly _tag: 'thread'
   /** The session's scope. */
   readonly scope: Scope.CloseableScope
-  /** The MCP conversation. */
-  readonly connection: McpConnection
+  /** The link to T3. */
+  readonly link: T3Link
   /** The models the worker is offered. */
   readonly catalog: Catalog
   /** The T3 thread. */
   readonly threadId: string
+  /** A sentence the next prompt relays first, then forgets. */
+  readonly notice: Ref.Ref<string | undefined>
   /** The model and effort chosen in Linear. */
   readonly selection: Ref.Ref<Selection | undefined>
   /** Whether the selection changed since the thread was last switched to it. */
@@ -192,27 +221,6 @@ export type StopReason = 'end_turn' | 'cancelled'
 export type Emit = (update: SessionUpdate) => Effect.Effect<void>
 
 /**
- * Sends one tool call with the T3 client.
- *
- * @template A - The decoded answer.
- * @param connection - The MCP conversation.
- * @param call - The tool call.
- * @returns The decoded answer.
- */
-function t3Call<A>(connection: McpConnection, call: ToolCall<A>): Effect.Effect<A, McpCallFailed, T3Client> {
-  return Effect.flatMap(
-    T3Client,
-    /**
-     * Sends the call.
-     *
-     * @param t3 - The T3 client.
-     * @returns The decoded answer.
-     */
-    (t3) => t3.call(connection, call),
-  )
-}
-
-/**
  * Finds the project whose folder is the given real path. A project whose
  * folder no longer exists is skipped; an archived project is used only when
  * no other matches.
@@ -246,11 +254,11 @@ function findProject(projects: ReadonlyArray<T3Project>, root: string): Effect.E
  * says the folder is already registered, which happens when it stores the
  * folder in another form, the projects are listed and matched again.
  *
- * @param connection - The MCP conversation.
+ * @param link - The link to T3.
  * @param root - The project root, a real path.
  * @returns The matching or new T3 project.
  */
-function ensureProject(connection: McpConnection, root: string): Effect.Effect<T3Project, McpCallFailed, T3Client> {
+function ensureProject(link: T3Link, root: string): Effect.Effect<T3Project, McpCallFailed, T3Client> {
   return Effect.gen(
     /**
      * Lists, matches and, when nothing matches, creates.
@@ -259,12 +267,12 @@ function ensureProject(connection: McpConnection, root: string): Effect.Effect<T
      */
     function* () {
       const t3 = yield* T3Client
-      const existing = yield* findProject(yield* t3.projects(connection), root)
+      const existing = yield* findProject(yield* t3.projects(yield* connectionOf(link)), root)
       if (existing !== undefined) return existing
-      const created = yield* Effect.either(t3.call(connection, createProject(projectTitle(root), root)))
+      const created = yield* Effect.either(linkCall(link, createProject(projectTitle(root), root)))
       if (Either.isRight(created)) return created.right
       if (created.left.code === 'invalid_request') {
-        const again = yield* findProject(yield* t3.projects(connection), root)
+        const again = yield* findProject(yield* t3.projects(yield* connectionOf(link)), root)
         if (again !== undefined) return again
       }
       return yield* created.left
@@ -273,16 +281,43 @@ function ensureProject(connection: McpConnection, root: string): Effect.Effect<T
 }
 
 /**
+ * Tells whether a thread works in the session's folder by its worktree: a
+ * thread with none works in its project's root, which fits a session in the
+ * project's own checkout; a thread with one fits when it is the same folder.
+ *
+ * @param stored - The thread's worktree as T3 stores it, or null.
+ * @param strategy - Where the session works.
+ * @param workspace - The session's folders.
+ * @returns True when the worktree fits.
+ */
+function worksIn(stored: string | null, strategy: WorkspaceStrategy, workspace: Workspace): Effect.Effect<boolean> {
+  return Effect.gen(
+    /**
+     * Resolves the stored folder and compares it.
+     *
+     * @returns Whether the thread fits.
+     */
+    function* () {
+      if (stored === null) return strategy.type === 'root'
+      const resolved = yield* Effect.option(realPath(stored))
+      const path = Option.isSome(resolved) ? resolved.value : stored
+      const wanted = strategy.type === 'root' ? workspace.projectRoot : strategy.worktreePath
+      return samePath(path, wanted, process.platform)
+    },
+  )
+}
+
+/**
  * Tells whether an empty thread works in the session's folder: a root thread
  * has no worktree of its own, and a worktree thread has the same worktree.
  *
- * @param connection - The MCP conversation.
+ * @param link - The link to T3.
  * @param threadId - The T3 thread to check.
  * @param strategy - Where the session works.
  * @param workspace - The session's folders.
  * @returns True when the thread is still empty and works in the same place.
  */
-function fitsWorkspace(connection: McpConnection, threadId: string, strategy: WorkspaceStrategy, workspace: Workspace): Effect.Effect<boolean, never, T3Client> {
+function fitsWorkspace(link: T3Link, threadId: string, strategy: WorkspaceStrategy, workspace: Workspace): Effect.Effect<boolean, never, T3Client> {
   return Effect.gen(
     /**
      * Reads the thread's worktree and compares it.
@@ -290,14 +325,9 @@ function fitsWorkspace(connection: McpConnection, threadId: string, strategy: Wo
      * @returns Whether the thread fits.
      */
     function* () {
-      const read = yield* Effect.either(t3Call(connection, readThread(threadId)))
+      const read = yield* Effect.either(linkCall(link, readThread(threadId)))
       if (Either.isLeft(read) || read.right.thread.itemCount !== 0) return false
-      const stored = read.right.thread.worktreePath ?? null
-      if (stored === null) return strategy.type === 'root'
-      const resolved = yield* Effect.option(realPath(stored))
-      const path = Option.isSome(resolved) ? resolved.value : stored
-      const wanted = strategy.type === 'root' ? workspace.projectRoot : strategy.worktreePath
-      return samePath(path, wanted, process.platform)
+      return yield* worksIn(read.right.thread.worktreePath ?? null, strategy, workspace)
     },
   )
 }
@@ -322,14 +352,14 @@ function oldEnough(createdAt: string | undefined, now: number): boolean {
  * made too recently to tell from a session another process just opened, is
  * not taken.
  *
- * @param connection - The MCP conversation.
+ * @param link - The link to T3.
  * @param projectId - The T3 project to search.
  * @param strategy - Where the session works.
  * @param workspace - The session's folders.
  * @param held - The threads of the sessions this process has open.
  * @returns The thread id, or undefined.
  */
-function findEmptyThread(connection: McpConnection, projectId: string, strategy: WorkspaceStrategy, workspace: Workspace, held: ReadonlySet<string>): Effect.Effect<string | undefined, McpCallFailed, T3Client> {
+function findEmptyThread(link: T3Link, projectId: string, strategy: WorkspaceStrategy, workspace: Workspace, held: ReadonlySet<string>): Effect.Effect<string | undefined, McpCallFailed, T3Client> {
   return Effect.gen(
     /**
      * Pages through the threads with the placeholder title.
@@ -340,11 +370,11 @@ function findEmptyThread(connection: McpConnection, projectId: string, strategy:
       const now = yield* Clock.currentTimeMillis
       let cursor: number | undefined
       for (let page = 0; page < MAX_THREAD_PAGES; page += 1) {
-        const listed = yield* t3Call(connection, listThreads(projectId, PLACEHOLDER_TITLE, cursor))
+        const listed = yield* linkCall(link, listThreads(projectId, PLACEHOLDER_TITLE, cursor))
         for (const thread of listed.threads) {
           if (thread.title !== PLACEHOLDER_TITLE || thread.itemCount !== 0 || (thread.latestRunId ?? null) !== null) continue
           if (held.has(thread.threadId) || !oldEnough(thread.createdAt, now)) continue
-          if (yield* fitsWorkspace(connection, thread.threadId, strategy, workspace)) return thread.threadId
+          if (yield* fitsWorkspace(link, thread.threadId, strategy, workspace)) return thread.threadId
         }
         if (listed.nextCursor === undefined || listed.nextCursor === null) return undefined
         cursor = listed.nextCursor
@@ -384,11 +414,11 @@ export function openThread(loaded: LoadedT3, cwd: string, held: ReadonlySet<stri
       const mode = yield* runtimeMode
       const instructions = yield* instructionsMode
       const workspace = yield* resolveWorkspace(cwd)
-      const project = yield* ensureProject(loaded.connection, workspace.projectRoot)
+      const project = yield* ensureProject(loaded.link, workspace.projectRoot)
       const strategy = workspaceStrategy(workspace, process.platform)
-      const reused = yield* findEmptyThread(loaded.connection, project.id, strategy, workspace, held)
+      const reused = yield* findEmptyThread(loaded.link, project.id, strategy, workspace, held)
       if (reused !== undefined) return { threadId: reused, selection, dirty: true, instructions, placeholder: true }
-      const launched = yield* t3Call(loaded.connection, launchThread({
+      const launched = yield* linkCall(loaded.link, launchThread({
         projectId: project.id,
         title: PLACEHOLDER_TITLE,
         runtimeMode: mode,
@@ -401,31 +431,120 @@ export function openThread(loaded: LoadedT3, cwd: string, held: ReadonlySet<stri
   )
 }
 
+/** Why a resumed session cannot carry on in its own thread. */
+type ThreadChange = 'archived' | 'moved'
+
+/**
+ * Tells whether a resumed thread still works in the folder the worker gave:
+ * its worktree, or for a thread with none its project's root, must be where
+ * the folder belongs. A folder that cannot be resolved is not held against
+ * the thread.
+ *
+ * @param link - The link to T3.
+ * @param thread - The thread as read.
+ * @param cwd - The folder the worker gave the resumed session.
+ * @returns True when the thread works somewhere else.
+ */
+function movedAway(link: T3Link, thread: Timeline['thread'], cwd: string): Effect.Effect<boolean, McpCallFailed, T3Client | CommandExecutor> {
+  return Effect.gen(
+    /**
+     * Resolves the folder and compares it with the thread's.
+     *
+     * @returns Whether the thread moved.
+     */
+    function* () {
+      const workspace = yield* Effect.option(resolveWorkspace(cwd))
+      if (Option.isNone(workspace)) return false
+      const strategy = workspaceStrategy(workspace.value, process.platform)
+      if (!(yield* worksIn(thread.worktreePath ?? null, strategy, workspace.value))) return true
+      if ((thread.worktreePath ?? null) !== null || thread.projectId === undefined) return false
+      const t3 = yield* T3Client
+      const project = (yield* t3.projects(yield* connectionOf(link))).find(
+        /**
+         * Picks the thread's project.
+         *
+         * @param candidate - A T3 project.
+         * @returns True for the thread's project.
+         */
+        (candidate) => candidate.id === thread.projectId,
+      )
+      if (project === undefined) return false
+      const root = yield* Effect.option(realPath(project.workspaceRoot))
+      return !samePath(Option.isSome(root) ? root.value : project.workspaceRoot, workspace.value.projectRoot, process.platform)
+    },
+  )
+}
+
+/**
+ * Writes the sentence the first prompt after a move relays.
+ *
+ * @param change - Why the session moved.
+ * @returns The sentence.
+ */
+function movedNotice(change: ThreadChange): string {
+  return change === 'archived'
+    ? 'This session moved to a new T3 thread, because its old thread was archived in T3 Code.'
+    : 'This session moved to a new T3 thread, because its old thread works in another folder.'
+}
+
 /**
  * Opens an existing T3 thread for a resumed Linear session. The selection is
  * the thread's own model when the list offers it, else the initial one; the
  * thread is left on its model until the worker changes the selection.
  *
+ * A thread that was archived, or that works in another folder than the one
+ * the worker gave, is not unarchived or moved: a new thread is opened in the
+ * folder exactly as for a new session, and the next prompt says why. A
+ * deleted thread fails with T3's `thread_not_found` code; a thread that
+ * changed when no folder was given, or whose replacement could not be opened
+ * for a reason of this program's, fails with {@link ThreadGone}.
+ *
  * @example
  * ```ts
  * import { resumeThread, type LoadedT3 } from './session.js'
  *
- * const resume = (loaded: LoadedT3) => resumeThread(loaded, 'thr_example_1')
+ * const resume = (loaded: LoadedT3) => resumeThread(loaded, 'thr_example_1', '/home/example/demo', new Set())
  * ```
  * @param loaded - T3 signed in, with its models.
  * @param threadId - The thread the session id names.
- * @returns The thread and the state the session starts in; a missing thread fails with T3's `thread_not_found` code.
+ * @param cwd - The folder the worker gave, if any.
+ * @param held - The threads of the sessions this process has open, which are never reused.
+ * @returns The thread and the state the session starts in, with a notice when it is a replacement.
  */
-export function resumeThread(loaded: LoadedT3, threadId: string): Effect.Effect<OpenedThread, SessionFailed | McpCallFailed, T3Client> {
+export function resumeThread(
+  loaded: LoadedT3,
+  threadId: string,
+  cwd: string | undefined,
+  held: ReadonlySet<string>,
+): Effect.Effect<OpenedThread, SessionFailed | ThreadGone | McpCallFailed, T3Client | CommandExecutor> {
   return Effect.gen(
     /**
-     * Reads the thread and its model.
+     * Reads the thread and its model, or opens a replacement.
      *
      * @returns The opened thread.
      */
     function* () {
-      const read = yield* t3Call(loaded.connection, readThread(threadId))
-      const current = yield* t3Call(loaded.connection, readThreadModel(threadId))
+      const read = yield* linkCall(loaded.link, readThread(threadId))
+      const change: ThreadChange | undefined = read.thread.archived === true
+        ? 'archived'
+        : cwd !== undefined && (yield* movedAway(loaded.link, read.thread, cwd)) ? 'moved' : undefined
+      if (change !== undefined) {
+        const why = change === 'archived' ? 'was archived in T3 Code' : 'works in another folder'
+        if (cwd === undefined) return yield* new ThreadGone({ message: 'The T3 thread for this session ' + why + ', and no folder was given to open a new one in.' })
+        const replaced = yield* openThread(loaded, cwd, held).pipe(Effect.catchTag(
+          'SessionFailed',
+          /**
+           * Reports a replacement this program could not open.
+           *
+           * @param error - Why it could not.
+           * @returns The failure that makes the worker start a new session.
+           */
+          (error) => new ThreadGone({ message: 'The T3 thread for this session ' + why + ', and a new one could not be opened: ' + error.message }),
+        ))
+        // The worker sends its instructions only with a session's first prompt, which this one is not.
+        return { ...replaced, instructions: 'absent', notice: movedNotice(change) }
+      }
+      const current = yield* linkCall(loaded.link, readThreadModel(threadId))
       const own = current.modelSelection === undefined || current.modelSelection === null ? undefined : selectionForThreadModel(loaded.catalog, current.modelSelection)
       const selection = own ?? initialSelection(loaded.catalog)
       if (selection === undefined) return yield* new SessionFailed({ message: 'T3 Code offers no models to run this session with.' })
@@ -461,9 +580,10 @@ export function makeThreadSession(scope: Scope.CloseableScope, loaded: LoadedT3,
       return {
         _tag: 'thread' as const,
         scope,
-        connection: loaded.connection,
+        link: loaded.link,
         catalog: loaded.catalog,
         threadId: opened.threadId,
+        notice: yield* Ref.make(opened.notice),
         selection: yield* Ref.make<Selection | undefined>(opened.selection),
         dirty: yield* Ref.make(opened.dirty),
         instructions: yield* Ref.make<InstructionsMode>(opened.instructions),
@@ -554,6 +674,10 @@ interface Turn {
   readonly sending: Ref.Ref<boolean>
   /** Completed once the send has ended, either way, and any run id is recorded. */
   readonly sent: Deferred.Deferred<void>
+  /** The questions the run asks, shown to the worker; absent when the worker takes no forms. */
+  readonly desk: QuestionDesk | undefined
+  /** The whole text read so far of each cut item, so a growing one is read on from where the last read ended. */
+  readonly texts: Map<string, string>
 }
 
 /** How a turn ended, before its tool steps are closed and the prompt answered. */
@@ -646,6 +770,10 @@ function sentenceOf(text: string): string {
 
 /**
  * Reads the rest of an item whose text T3 cut, so that it is relayed whole.
+ * T3 only ever adds to a growing message, so when the text read before still
+ * starts the same way, the read goes on from where the last one ended rather
+ * than from the cut. The offsets count the raw text, before any status marker
+ * is stripped.
  *
  * @param turn - The prompt in progress.
  * @param item - The cut item.
@@ -661,8 +789,13 @@ function wholeItem(turn: Turn, item: TimelineItem): Effect.Effect<TimelineItem, 
     function* () {
       let text = item.text ?? ''
       let offset = item.textTruncated === true ? item.nextTextOffset ?? null : null
+      const known = turn.texts.get(item.itemId)
+      if (offset !== null && known !== undefined && known.length > text.length && known.startsWith(text)) {
+        text = known
+        offset = known.length
+      }
       for (let reads = 0; offset !== null && reads < MAX_TEXT_READS; reads += 1) {
-        const page = yield* t3Call(turn.session.connection, readItemText(turn.session.threadId, item.itemId, offset))
+        const page = yield* linkCall(turn.session.link, readItemText(turn.session.threadId, item.itemId, offset))
         const piece = page.items.find(
           /**
            * Picks the item asked for.
@@ -676,6 +809,7 @@ function wholeItem(turn: Turn, item: TimelineItem): Effect.Effect<TimelineItem, 
         text += piece.text ?? ''
         offset = piece.textTruncated === true ? piece.nextTextOffset ?? null : null
       }
+      turn.texts.set(item.itemId, text)
       return { ...item, text, textTruncated: false, nextTextOffset: null }
     },
   )
@@ -702,12 +836,13 @@ function ofRuns(item: TimelineItem, runs: ReadonlySet<string>): boolean {
 
 /**
  * Relays one item read from T3, reading the rest of its text first when the
- * relay needs it whole. A to-do list still open is kept in `watched`, to be
- * read again by its id, since it does not hold the cursor back.
+ * relay needs it whole. An open item that does not hold the cursor back, such
+ * as a to-do list or a long command, is kept in `watched`, to be read again
+ * by its id.
  *
  * @param turn - The prompt in progress.
  * @param item - The item as T3 last read it.
- * @param watched - The open to-do lists of the relayed runs, by item id.
+ * @param watched - The open items of the relayed runs read again by id.
  * @returns An effect that completes once the item is relayed.
  */
 function relayRead(turn: Turn, item: TimelineItem, watched: Set<string>): Effect.Effect<void, McpCallFailed, T3Client> {
@@ -718,8 +853,8 @@ function relayRead(turn: Turn, item: TimelineItem, watched: Set<string>): Effect
      * @returns Nothing.
      */
     function* () {
-      if (item.type === 'todo_list' && isFinished(item)) watched.delete(item.itemId)
-      else if (item.type === 'todo_list') watched.add(item.itemId)
+      if (isFinished(item)) watched.delete(item.itemId)
+      else if (readAgainById(item)) watched.add(item.itemId)
       yield* relayOne(turn, needsWholeText(yield* Ref.get(turn.relay), item) ? yield* wholeItem(turn, item) : item)
     },
   )
@@ -727,13 +862,13 @@ function relayRead(turn: Turn, item: TimelineItem, watched: Set<string>): Effect
 
 /**
  * Reads the activity after the cursor, page by page, and relays the items of
- * the tracked runs; then reads again, by id, each open to-do list the pages
+ * the tracked runs; then reads again, by id, each watched item the pages
  * passed over.
  *
  * @param turn - The prompt in progress.
  * @param cursor - The position the read starts after.
  * @param runs - The runs being relayed.
- * @param watched - The open to-do lists of the relayed runs, by item id.
+ * @param watched - The open items of the relayed runs read again by id.
  * @returns The next cursor and the thread.
  */
 function relayPass(turn: Turn, cursor: number, runs: ReadonlySet<string>, watched: Set<string>): Effect.Effect<PassEnd, McpCallFailed, T3Client> {
@@ -748,7 +883,7 @@ function relayPass(turn: Turn, cursor: number, runs: ReadonlySet<string>, watche
       let from = cursor
       let thread: Timeline['thread'] | undefined
       for (let page = 0; page < MAX_PAGES; page += 1) {
-        const timeline = yield* t3Call(turn.session.connection, readActivity(turn.session.threadId, from))
+        const timeline = yield* linkCall(turn.session.link, readActivity(turn.session.threadId, from))
         thread = timeline.thread
         for (const item of timeline.items) {
           seen.push(item)
@@ -771,7 +906,7 @@ function relayPass(turn: Turn, cursor: number, runs: ReadonlySet<string>, watche
       ))
       for (const itemId of [...watched]) {
         if (read.has(itemId)) continue
-        const again = yield* t3Call(turn.session.connection, readItemText(turn.session.threadId, itemId, 0))
+        const again = yield* linkCall(turn.session.link, readItemText(turn.session.threadId, itemId, 0))
         thread = again.thread
         const item = again.items.find(
           /**
@@ -823,11 +958,55 @@ function blockedBy(status: string, thread: Timeline['thread']): 'waiting' | 'que
   return NOT_STARTED.has(status) && threadWaits ? 'queued' : undefined
 }
 
+/** What the questions of the run mean for the turn when nobody asks the worker. */
+const NO_QUESTIONS: DeskCheck = { waitingOnWorker: false, declined: false }
+
 /**
- * Relays a run until it ends: reads the new activity, waits up to a second
- * for the run, and repeats. A restarted run is followed under its new id. A
- * run that keeps waiting for an answer only T3 can give, or keeps waiting in
- * the queue behind a run that does, ends the turn with a sentence.
+ * Acts on the thread's pending questions when the worker takes forms: when T3
+ * counts a pending request, or a form is still open and may have been
+ * answered in T3 meanwhile.
+ *
+ * @param turn - The prompt in progress.
+ * @param thread - The thread as last read.
+ * @returns What the questions mean for the turn.
+ */
+function questionsOf(turn: Turn, thread: Timeline['thread']): Effect.Effect<DeskCheck, McpCallFailed, T3Client> {
+  return Effect.gen(
+    /**
+     * Checks the questions when there may be any.
+     *
+     * @returns The check.
+     */
+    function* () {
+      const desk = turn.desk
+      if (desk === undefined) return NO_QUESTIONS
+      if ((thread.pendingRequestCount ?? 0) === 0 && !(yield* hasOpenForms(desk))) return NO_QUESTIONS
+      return yield* checkQuestions(desk)
+    },
+  )
+}
+
+/**
+ * Finds a run T3 started that the relay does not follow yet: the thread's
+ * active run, else its latest.
+ *
+ * @param thread - The thread as last read.
+ * @param runs - The runs being relayed.
+ * @returns The new run's id, or undefined.
+ */
+function newRunOf(thread: Timeline['thread'], runs: ReadonlySet<string>): string | undefined {
+  const candidate = thread.activeRunId ?? thread.latestRunId ?? null
+  return candidate === null || runs.has(candidate) ? undefined : candidate
+}
+
+/**
+ * Relays a run until it ends: reads the new activity, acts on any question
+ * the run asks, waits up to a second for the run, and repeats. A restarted
+ * run is followed under its new id, and so is a run an answer started. While
+ * the worker has a form open the turn waits for it, however long; a run that
+ * keeps waiting for an approval or an answer only T3 can give, or keeps
+ * waiting in the queue behind a run that does, ends the turn with a sentence
+ * that links the thread.
  *
  * @param turn - The prompt in progress.
  * @param runId - The run the message started or joined.
@@ -847,24 +1026,77 @@ function followRun(turn: Turn, runId: string, start: number): Effect.Effect<Turn
       let current = runId
       let cursor = start
       let blocked = 0
+      let lookForRun = 0
+      let ended = false
+      let status = 'running'
+      let runAfter = false
       for (;;) {
-        const pass = yield* relayPass(turn, cursor, runs, watched)
+        const from = cursor
+        const pass = yield* relayPass(turn, from, runs, watched)
         cursor = pass.cursor
-        const waited = yield* t3Call(turn.session.connection, waitForRun(turn.session.threadId, current, WAIT_MS))
+        const questions = yield* questionsOf(turn, pass.thread)
+        // An answer to a question the run waits on lets the same run go on.
+        // An answer to any other question starts a new run: at once when the
+        // run has ended, else once it ends, queued behind it.
+        if (turn.desk !== undefined && (yield* takeAnswered(turn.desk))) {
+          if (ended) lookForRun = WAITING_POLLS
+          else if (status !== 'waiting') runAfter = true
+        }
+        const started = lookForRun > 0 ? newRunOf(pass.thread, runs) : undefined
+        if (started !== undefined) {
+          runs.add(started)
+          current = started
+          lookForRun = 0
+          runAfter = false
+          yield* Ref.set(turn.run, current)
+          // The pass may have gone past the new run's first items before the
+          // run was known; reading again from where it began relays them, and
+          // what was already relayed is not sent twice.
+          cursor = (yield* relayPass(turn, from, runs, watched)).cursor
+        }
+        const waited = yield* linkCall(turn.session.link, waitForRun(turn.session.threadId, current, WAIT_MS))
         if (waited.runId !== null && waited.runId !== current) {
           runs.add(waited.runId)
           current = waited.runId
+          lookForRun = 0
           yield* Ref.set(turn.run, current)
         }
-        if (TERMINAL_RUN_STATUSES.has(waited.status) || waited.status === 'idle') {
+        status = waited.status
+        const over = TERMINAL_RUN_STATUSES.has(waited.status) || waited.status === 'idle'
+        ended = over
+        if (over && runAfter) {
+          runAfter = false
+          lookForRun = WAITING_POLLS
+        }
+        if (over && (questions.waitingOnWorker || lookForRun > 0)) {
+          // The run ended while a question is still being answered, or an
+          // answer may start a new run: T3 answers a wait on an ended run at
+          // once, so the pause comes from here.
+          lookForRun = Math.max(0, lookForRun - 1)
+          yield* Effect.sleep(Duration.millis(WAIT_MS))
+          continue
+        }
+        if (questions.declined) {
           yield* relayPass(turn, cursor, runs, watched)
+          return { close: over ? 'completed' : 'failed', sentence: withLink(QUESTION_SENTENCE, pass.thread) }
+        }
+        if (over) {
+          const last = yield* relayPass(turn, cursor, runs, watched)
+          // A run may end by asking a question its answer starts a new run
+          // for; the question is put to the worker before the turn ends.
+          const after = yield* questionsOf(turn, last.thread)
+          if (after.waitingOnWorker) {
+            cursor = last.cursor
+            continue
+          }
+          if (after.declined) return { close: 'completed', sentence: withLink(QUESTION_SENTENCE, last.thread) }
           return runEnd(waited.status, (yield* Ref.get(turn.relay)).errors)
         }
-        const reason = blockedBy(waited.status, pass.thread)
+        const reason = questions.waitingOnWorker ? undefined : blockedBy(waited.status, pass.thread)
         blocked = reason === undefined ? 0 : blocked + 1
         if (reason !== undefined && blocked >= WAITING_POLLS) {
           yield* relayPass(turn, cursor, runs, watched)
-          return { close: 'failed', sentence: reason === 'waiting' ? WAITING_SENTENCE : QUEUED_SENTENCE }
+          return { close: 'failed', sentence: withLink(reason === 'waiting' ? WAITING_SENTENCE : QUEUED_SENTENCE, pass.thread) }
         }
       }
     },
@@ -872,14 +1104,25 @@ function followRun(turn: Turn, runId: string, start: number): Effect.Effect<Turn
 }
 
 /**
+ * Gives back a failure only when T3 stopped answering, so that a step whose
+ * other failures are let go still ends the turn when T3 is gone.
+ *
+ * @param error - Why the step failed.
+ * @returns An effect that fails with the error when T3 stopped answering, else completes.
+ */
+function failIfStopped(error: McpCallFailed): Effect.Effect<void, McpCallFailed> {
+  return error.code === STOPPED_ANSWERING ? Effect.fail(error) : Effect.void
+}
+
+/**
  * Switches the thread to the selection when it changed. A refusal is given
  * back as the sentence that ends the turn, and the switch is tried again
- * before the next message.
+ * before the next message; T3 having stopped answering fails the turn.
  *
  * @param session - The open thread session.
  * @returns A sentence when T3 refused, else undefined.
  */
-function applySelection(session: ThreadSession): Effect.Effect<string | undefined, never, T3Client> {
+function applySelection(session: ThreadSession): Effect.Effect<string | undefined, McpCallFailed, T3Client> {
   return Effect.gen(
     /**
      * Configures the thread when the selection is dirty.
@@ -893,9 +1136,10 @@ function applySelection(session: ThreadSession): Effect.Effect<string | undefine
       const selection = yield* Ref.get(session.selection)
       const model = selection === undefined ? undefined : threadModelFor(session.catalog, selection)
       if (model === undefined) return undefined
-      const configured = yield* Effect.either(t3Call(session.connection, configureThread(session.threadId, model)))
+      const configured = yield* Effect.either(linkCall(session.link, configureThread(session.threadId, model)))
       if (Either.isRight(configured)) return undefined
       yield* Ref.set(session.dirty, true)
+      yield* failIfStopped(configured.left)
       return 'The message was not sent, because T3 Code did not switch the thread to the chosen model. ' + configured.left.message
     },
   )
@@ -903,13 +1147,14 @@ function applySelection(session: ThreadSession): Effect.Effect<string | undefine
 
 /**
  * Renames a thread that still has the placeholder title after the issue the
- * first message is about. A failed rename is ignored.
+ * first message is about. A failed rename is ignored, unless T3 stopped
+ * answering.
  *
  * @param session - The open thread session.
  * @param title - The new title, if the message gave one.
  * @returns An effect that completes once the rename was tried.
  */
-function renamePlaceholder(session: ThreadSession, title: string | undefined): Effect.Effect<void, never, T3Client> {
+function renamePlaceholder(session: ThreadSession, title: string | undefined): Effect.Effect<void, McpCallFailed, T3Client> {
   return Effect.gen(
     /**
      * Renames once.
@@ -919,22 +1164,96 @@ function renamePlaceholder(session: ThreadSession, title: string | undefined): E
     function* () {
       if (title === undefined || !(yield* Ref.get(session.placeholder))) return
       yield* Ref.set(session.placeholder, false)
-      yield* Effect.ignore(t3Call(session.connection, renameThread(session.threadId, title)))
+      yield* linkCall(session.link, renameThread(session.threadId, title)).pipe(Effect.catchAll(failIfStopped))
     },
   )
 }
 
 /**
- * Sends the message and records its run, as one step a cancel cannot split:
- * T3 may start the run as soon as it has the message, so its id must be known
- * to stop it. When the prompt is stopped mid-send, the send carries on in the
- * background and {@link interruptTurn} waits for it.
+ * Uploads one attachment: asks T3 for an upload address, then sends the bytes
+ * to it at the signed-in origin. An address that expired before the bytes
+ * arrived is asked for again, and so is one T3 did not answer at, as when it
+ * restarts: asking T3 again signs in again when it has to, so the bytes go to
+ * where T3 now runs.
+ *
+ * @param session - The open thread session.
+ * @param upload - The attachment.
+ * @returns The attachment, described as T3 takes it with the message.
+ */
+function uploadOne(session: ThreadSession, upload: PlannedUpload): Effect.Effect<UploadedAttachment, McpCallFailed, T3Client> {
+  return Effect.gen(
+    /**
+     * Prepares and uploads, retrying an expired address.
+     *
+     * @returns The attachment.
+     */
+    function* () {
+      const t3 = yield* T3Client
+      for (let tries = 0; tries < UPLOAD_TRIES; tries += 1) {
+        const described = { type: upload.type, name: upload.name, mimeType: upload.mimeType, sizeBytes: upload.bytes.length }
+        const prepared = yield* linkCall(session.link, prepareUpload(described))
+        const address = uploadAddress((yield* connectionOf(session.link)).session.origin, prepared.relativeUrl)
+        if (address === undefined) return yield* new McpCallFailed({ method: 'upload', message: 'T3 Code gave an upload address this program does not send to.' })
+        const uploaded = yield* Effect.either(t3.upload(address, upload.bytes))
+        if (Either.isRight(uploaded) && uploaded.right === 'uploaded') return { ...described, id: prepared.attachmentId }
+        if (Either.isLeft(uploaded) && (!isConnectionLost(uploaded.left) || tries + 1 >= UPLOAD_TRIES)) return yield* uploaded.left
+      }
+      return yield* new McpCallFailed({ method: 'upload', message: 'T3 Code let the upload address expire before the attachment arrived.' })
+    },
+  )
+}
+
+/**
+ * Uploads the prompt's attachments in order. One that T3 does not take is
+ * left out with a sentence saying why, and the message goes on without it;
+ * T3 having stopped answering fails the turn.
+ *
+ * @param session - The open thread session.
+ * @param uploads - The attachments to upload.
+ * @returns The uploaded attachments, and a sentence for each one left out.
+ */
+function uploadAll(session: ThreadSession, uploads: ReadonlyArray<PlannedUpload>): Effect.Effect<{ readonly uploads: ReadonlyArray<UploadedAttachment>; readonly notes: ReadonlyArray<string> }, McpCallFailed, T3Client> {
+  return Effect.gen(
+    /**
+     * Uploads each attachment in turn.
+     *
+     * @returns The ids and the sentences.
+     */
+    function* () {
+      const done: Array<UploadedAttachment> = []
+      const notes: Array<string> = []
+      for (const upload of uploads) {
+        const uploaded = yield* Effect.either(uploadOne(session, upload))
+        if (Either.isRight(uploaded)) done.push(uploaded.right)
+        else {
+          yield* failIfStopped(uploaded.left)
+          notes.push(leftOut(uploaded.left.message.replace(/[.!?]$/, '')))
+        }
+      }
+      return { uploads: done, notes }
+    },
+  )
+}
+
+/**
+ * Sends the message, with its attachments when there are any, and records
+ * its run, as one step a cancel cannot split: T3 may start the run as soon as
+ * it has the message, so its id must be known to stop it. When the prompt is
+ * stopped mid-send, the send carries on in the background and
+ * {@link interruptTurn} waits for it.
+ *
+ * When the connection breaks after the message may have reached T3, the
+ * thread is read again once the link is back: a run that was not there
+ * before is the message's own, and the message is not sent twice. Only when
+ * no new run appeared is it sent again.
  *
  * @param turn - The prompt in progress.
  * @param message - The text to send.
+ * @param attachments - The uploaded attachments to send with it.
+ * @param before - The thread's latest run before the send.
  * @returns The run the message started or joined.
  */
-function sendOnce(turn: Turn, message: string): Effect.Effect<{ readonly runId: string | null }, McpCallFailed, T3Client> {
+function sendOnce(turn: Turn, message: string, attachments: ReadonlyArray<UploadedAttachment>, before: string | null): Effect.Effect<{ readonly runId: string | null }, McpCallFailed, T3Client> {
   return Effect.disconnect(Effect.uninterruptible(Effect.gen(
     /**
      * Marks the send, sends, and records the run.
@@ -943,7 +1262,16 @@ function sendOnce(turn: Turn, message: string): Effect.Effect<{ readonly runId: 
      */
     function* () {
       yield* Ref.set(turn.sending, true)
-      const sent = yield* t3Call(turn.session.connection, sendMessage(turn.session.threadId, message, randomUUID()))
+      const { link, threadId } = turn.session
+      const send = attachments.length === 0 ? sendMessage(threadId, message, randomUUID()) : sendAttachments(threadId, message, attachments)
+      const first = yield* Effect.either(linkCall(link, send))
+      let sent: { readonly runId: string | null }
+      if (Either.isRight(first)) sent = first.right
+      else if (first.left.code !== CONNECTION_DROPPED) return yield* first.left
+      else {
+        const latest = (yield* linkCall(link, readThread(threadId))).thread.latestRunId ?? null
+        sent = latest !== null && latest !== before ? { runId: latest } : yield* linkCall(link, send)
+      }
       if (sent.runId !== null) yield* Ref.set(turn.run, sent.runId)
       return sent
     },
@@ -951,8 +1279,27 @@ function sendOnce(turn: Turn, message: string): Effect.Effect<{ readonly runId: 
 }
 
 /**
- * Runs one prompt turn: builds the message, applies the selection, renames a
- * placeholder thread, sends the message and relays the run.
+ * Joins the parts of a message that have text, a blank line apart.
+ *
+ * @param parts - The parts, in order.
+ * @returns The message.
+ */
+function joinParts(parts: ReadonlyArray<string>): string {
+  return parts.filter(
+    /**
+     * Drops an empty part.
+     *
+     * @param part - A part of the message.
+     * @returns True when it has text.
+     */
+    (part) => part.trim() !== '',
+  ).join('\n\n')
+}
+
+/**
+ * Runs one prompt turn: relays any notice the session holds, builds the
+ * message, applies the selection, renames a placeholder thread, uploads the
+ * attachments, sends the message and relays the run.
  *
  * @param turn - The prompt in progress.
  * @param blocks - The prompt's content blocks.
@@ -967,13 +1314,20 @@ function promptTurn(turn: Turn, blocks: ReadonlyArray<unknown>): Effect.Effect<T
      */
     function* () {
       const { session } = turn
+      const notice = yield* Ref.getAndSet(session.notice, undefined)
+      if (notice !== undefined) yield* say(turn, notice)
       const built = buildMessage(blocks, yield* Ref.getAndSet(session.instructions, 'absent'))
-      if (built.message.trim() === '') return { close: 'completed', sentence: 'The message was empty, so nothing was sent to T3 Code.' }
+      const plan = planAttachments(blocks)
+      if (built.message.trim() === '' && plan.uploads.length === 0) {
+        return { close: 'completed', sentence: plan.notes.length === 0 ? 'The message was empty, so nothing was sent to T3 Code.' : 'Nothing was sent to T3 Code. ' + plan.notes.join(' ') }
+      }
       const refused = yield* applySelection(session)
       if (refused !== undefined) return { close: 'completed', sentence: refused }
       yield* renamePlaceholder(session, built.title)
-      const before = yield* t3Call(session.connection, readThread(session.threadId))
-      const sent = yield* sendOnce(turn, built.message)
+      const uploaded = yield* uploadAll(session, plan.uploads)
+      if (uploaded.uploads.length === 0 && built.message.trim() === '') return { close: 'completed', sentence: 'Nothing was sent to T3 Code. ' + [...plan.notes, ...uploaded.notes].join(' ') }
+      const before = yield* linkCall(session.link, readThread(session.threadId))
+      const sent = yield* sendOnce(turn, joinParts([built.message, ...plan.notes, ...uploaded.notes]), uploaded.uploads, before.thread.latestRunId ?? null)
       if (sent.runId === null) return yield* new SessionFailed({ message: 'T3 Code took the message but did not start a run for it.' })
       return yield* followRun(turn, sent.runId, before.thread.itemCount - 1)
     },
@@ -1008,7 +1362,7 @@ function interruptTurn(turn: Turn): Effect.Effect<void, never, T3Client> {
         function* () {
           yield* Effect.asVoid(Deferred.await(turn.sent))
           const runId = yield* Ref.get(turn.run)
-          if (runId !== undefined) yield* Effect.ignore(t3Call(turn.session.connection, interruptRun(turn.session.threadId, runId)))
+          if (runId !== undefined) yield* Effect.ignore(linkCall(turn.session.link, interruptRun(turn.session.threadId, runId)))
         },
       )
       const fiber = yield* FiberSet.run(turn.session.prompts, stop)
@@ -1043,7 +1397,8 @@ function finishTurn(turn: Turn, blocks: ReadonlyArray<unknown>, cancel: Deferred
       }
       if (Either.isLeft(ended.value)) {
         yield* closeTools(turn, 'failed')
-        yield* say(turn, 'T3 Code could not run this message. ' + sentenceOf(ended.value.left.message))
+        const error = ended.value.left
+        yield* say(turn, error._tag === 'McpCallFailed' && error.code === STOPPED_ANSWERING ? error.message : 'T3 Code could not run this message. ' + sentenceOf(error.message))
         return 'end_turn'
       }
       yield* closeTools(turn, ended.value.right.close)
@@ -1074,10 +1429,11 @@ function finishTurn(turn: Turn, blocks: ReadonlyArray<unknown>, cancel: Deferred
  * @param blocks - The prompt's content blocks.
  * @param emit - Sends one session update to the worker.
  * @param cancel - The prompt's cancel signal, from {@link admitPrompt}.
+ * @param ask - Asks the worker a question, when it takes forms; without it, T3's questions are answered in T3.
  * @returns Why the turn ended.
  */
-export function runPrompt(session: ThreadSession, blocks: ReadonlyArray<unknown>, emit: Emit, cancel: Deferred.Deferred<void>): Effect.Effect<StopReason, never, T3Client> {
-  return session.lock.withPermits(1)(Effect.gen(
+export function runPrompt(session: ThreadSession, blocks: ReadonlyArray<unknown>, emit: Emit, cancel: Deferred.Deferred<void>, ask?: Ask): Effect.Effect<StopReason, never, T3Client> {
+  return session.lock.withPermits(1)(Effect.scoped(Effect.gen(
     /**
      * Sets up the turn and runs it.
      *
@@ -1092,6 +1448,8 @@ export function runPrompt(session: ThreadSession, blocks: ReadonlyArray<unknown>
         run: yield* Ref.make<string | undefined>(undefined),
         sending: yield* Ref.make(false),
         sent: yield* Deferred.make<void>(),
+        desk: ask === undefined ? undefined : yield* makeDesk(session.link, session.threadId, ask),
+        texts: new Map(),
       }
       return yield* finishTurn(turn, blocks, cancel).pipe(Effect.onExit(
         /**
@@ -1104,7 +1462,7 @@ export function runPrompt(session: ThreadSession, blocks: ReadonlyArray<unknown>
         (exit) => Exit.isSuccess(exit) ? Effect.void : closeTools(turn, 'failed'),
       ))
     },
-  )).pipe(Effect.ensuring(Ref.update(
+  ))).pipe(Effect.ensuring(Ref.update(
     session.cancels,
     /**
      * Forgets this prompt's cancel signal.

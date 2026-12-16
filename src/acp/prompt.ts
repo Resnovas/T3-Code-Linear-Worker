@@ -15,6 +15,7 @@
  */
 
 import { Option } from 'effect'
+import { isAttachmentBlock } from './attachments.js'
 
 // Pure helpers that turn the worker's prompt blocks into the one message a T3
 // thread receives, and the session id into the T3 thread id and back.
@@ -208,8 +209,9 @@ export function titleFrom(text: string): string | undefined {
 /**
  * Builds the message a T3 thread receives from the worker's prompt blocks.
  * Text blocks are kept, each without a leading skills line; a resource link
- * becomes its address and an embedded text resource its text; anything else,
- * such as an image, becomes one line saying it was left out. The parts are
+ * becomes its address and an embedded text resource its text; an image or a
+ * file resource with a blob is left for the attachment upload; anything else,
+ * such as audio, becomes one line saying it was left out. The parts are
  * joined with a blank line. On a new session's first prompt with at least two
  * text blocks, the first block is the worker's instructions, handled as the
  * mode says.
@@ -252,7 +254,7 @@ export function buildMessage(blocks: ReadonlyArray<unknown>, mode: InstructionsM
         return
       }
       if (text === undefined) {
-        parts.push(otherBlockText(block))
+        if (!isAttachmentBlock(block)) parts.push(otherBlockText(block))
         return
       }
       const own = stripSkills(text).trimEnd()

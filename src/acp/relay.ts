@@ -599,29 +599,75 @@ export function needsWholeText(state: RelayState, item: TimelineItem): boolean {
   return item.type === 'todo_list' || (item.type === 'dynamic_tool' && progress.tool === 'none')
 }
 
+/** The item types whose text streams in place, so the read position waits before them. */
+const STREAMING_TYPES: ReadonlySet<string> = new Set(['assistant_message', 'reasoning'])
+
 /**
  * Tells whether a relayed item that is not finished keeps the read position
- * before it. A to-do list does not: T3 keeps it open until every step is done,
- * often for the whole run, so it is read again by its id instead.
+ * before it. Only a message or a thought still streaming does. Any other open
+ * item, such as a long command, a to-do list T3 keeps open for the whole run
+ * or a question waiting for an answer, may stay open for a long time, so it
+ * is read again by its id instead.
  *
  * @example
  * ```ts
  * import { holdsCursor } from './relay.js'
  *
  * holdsCursor({ position: 1, itemId: 't1', runId: 'r1', type: 'todo_list', status: 'running' }) // => false
+ * holdsCursor({ position: 2, itemId: 'a1', runId: 'r1', type: 'assistant_message', status: 'running' }) // => true
  * ```
  * @param item - The activity item as T3 last read it.
  * @returns True when the item can still change and must be read again from its position.
  */
 export function holdsCursor(item: TimelineItem): boolean {
-  return !isFinished(item) && item.type !== 'todo_list' && item.type !== 'user_message'
+  return !isFinished(item) && STREAMING_TYPES.has(item.type)
+}
+
+/**
+ * Tells whether an open item of a relayed run is read again by its id on the
+ * next pass, because it does not hold the read position. A user message is
+ * never relayed, so it is not watched.
+ *
+ * @example
+ * ```ts
+ * import { readAgainById } from './relay.js'
+ *
+ * readAgainById({ position: 3, itemId: 'c1', runId: 'r1', type: 'command_execution', status: 'running' }) // => true
+ * ```
+ * @param item - The activity item as T3 last read it.
+ * @returns True for an open item to read again by its id.
+ */
+export function readAgainById(item: TimelineItem): boolean {
+  return !isFinished(item) && !holdsCursor(item) && item.type !== 'user_message'
+}
+
+/**
+ * Picks the thread address to show in Linear: a plain `https` address as T3
+ * gives it, or the `https` address inside a Markdown link. An address of T3's
+ * own scheme, which only the T3 app opens, is left out.
+ *
+ * @example
+ * ```ts
+ * import { threadLink } from './relay.js'
+ *
+ * threadLink('https://app.t3.codes/threads/env/thr-1') // => 'https://app.t3.codes/threads/env/thr-1'
+ * threadLink('[Fix it](t3-thread://v2/env/thr-1)') // => undefined
+ * ```
+ * @param link - The thread's link as T3 reads it back, if any.
+ * @returns The `https` address, or undefined.
+ */
+export function threadLink(link: string | null | undefined): string | undefined {
+  if (link === undefined || link === null) return undefined
+  const trimmed = link.trim()
+  const address = /^https:\/\/\S+$/.test(trimmed) ? trimmed : /\]\((https:\/\/[^\s)]+)\)/.exec(trimmed)?.[1] ?? /<(https:\/\/[^\s>]+)>/.exec(trimmed)?.[1]
+  return address
 }
 
 /**
  * Moves the read position past the items that can no longer change. The
  * position stays before the first unfinished item of a relayed run, because
  * T3 rewrites an item in place as it grows; items of other runs, user
- * messages and to-do lists never hold it back.
+ * messages and open items read again by their id never hold it back.
  *
  * @example
  * ```ts

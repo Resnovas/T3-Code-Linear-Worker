@@ -16,10 +16,10 @@
 
 import { FileSystem, HttpClient, HttpClientRequest, HttpClientResponse } from '@effect/platform'
 import type { CommandExecutor } from '@effect/platform/CommandExecutor'
-import { Duration, Effect, Fiber, Redacted, Schema, type Scope } from 'effect'
+import { Duration, Effect, Fiber, Option, Redacted, Schema, type Scope } from 'effect'
 import { createHash, randomBytes } from 'node:crypto'
 import { SignInRefused, T3NotRunning, type T3Unavailable } from './errors.js'
-import type { T3Server } from './locator.js'
+import { locateT3, type T3Server } from './locator.js'
 import { findT3Binary, runT3 } from './t3-binary.js'
 import { CLIENT_NAME } from './version.js'
 
@@ -307,8 +307,39 @@ export function revokeToken(session: T3Session): Effect.Effect<void, never, Http
 }
 
 /**
+ * Revokes a token where T3 runs now, as its runtime file names it: at the
+ * origin the token was issued at, or, when T3 restarted elsewhere, at its new
+ * origin. The token is never sent to an origin the runtime file no longer
+ * names, which another program may hold; when T3 is not running at all,
+ * nothing is sent.
+ *
+ * @example
+ * ```ts
+ * import { Redacted } from 'effect'
+ * import { revokeWhereRunning } from './sign-in.js'
+ *
+ * const revoke = revokeWhereRunning({ origin: 'http://127.0.0.1:3773', token: Redacted.make('synthetic') })
+ * ```
+ * @param session - The session whose token to revoke.
+ * @returns An effect that completes once the token is revoked or there is nowhere to revoke it.
+ */
+export function revokeWhereRunning(session: T3Session): Effect.Effect<void, never, HttpClient.HttpClient | FileSystem.FileSystem> {
+  return Effect.flatMap(
+    Effect.option(locateT3),
+    /**
+     * Revokes at the origin T3 runs at, if it runs.
+     *
+     * @param server - The running T3 server, if any.
+     * @returns An effect that revokes the token there.
+     */
+    (server) => Option.isSome(server) ? revokeToken({ origin: server.value.origin, token: session.token }) : Effect.void,
+  )
+}
+
+/**
  * Signs in to a trusted T3 server as a scoped resource: the token is revoked
- * when the scope closes, whether the work succeeded, failed or was interrupted.
+ * when the scope closes, whether the work succeeded, failed or was
+ * interrupted, at the origin T3's runtime file then names.
  *
  * @example
  * ```ts
@@ -355,7 +386,7 @@ export function signIn(
         return { origin: server.origin, token: Redacted.make(grant.access_token) }
       },
     ),
-    revokeToken,
+    revokeWhereRunning,
   )
 }
 

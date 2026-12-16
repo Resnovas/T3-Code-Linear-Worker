@@ -161,7 +161,7 @@ export const text = renderSettings(applySetup(settings, plan))
 
 ## Sessions
 
-`src/acp/session.ts` runs a real session; `src/acp/agent.ts` routes the ACP messages to it. A session holds its own scope (the sign-in lives there), the T3 connection, the model list, the thread id, the selection, a lock so only one prompt runs at a time, and a `FiberSet` for the prompt fibers. Each step is bounded: 9 seconds for sign-in and models, 30 for opening the thread, the MCP client's 20 seconds per call.
+`src/acp/session.ts` runs a real session; `src/acp/agent.ts` routes the ACP messages to it. A session holds its own scope (the sign-in lives there), the T3 link (`src/reconnect.ts`), the model list, the thread id, the selection, a lock so only one prompt runs at a time, and a `FiberSet` for the prompt fibers. Each step is bounded: 9 seconds for sign-in and models, 30 for opening the thread, the MCP client's 20 seconds per call.
 
 Opening, in order (`openThread`):
 
@@ -173,13 +173,18 @@ Opening, in order (`openThread`):
 
 A prompt (`runPrompt`):
 
-- `buildMessage` joins the blocks: the worker's first text block is its instructions, sent once per session after `INSTRUCTIONS_NOTE` (or dropped with `T3_LINEAR_INSTRUCTIONS=none`); leading `/name` skill lines are stripped from the user's text; non-text blocks become one sentence saying they were left out.
+- `buildMessage` joins the text blocks: the worker's first text block is its instructions, sent once per session after `INSTRUCTIONS_NOTE` (or dropped with `T3_LINEAR_INSTRUCTIONS=none`); leading `/name` skill lines are stripped from the user's text. A notice left by a resume (the session moved to a new thread) is sent to Linear first.
+- `planAttachments` (`src/acp/attachments.ts`, pure) picks `image` blocks (GIF, JPEG, PNG, WebP, base64, at most 10 MiB) and `resource` blocks with a `blob` (at most 50 MiB), up to 8; every other block, and each one over a limit, becomes `[An attachment was left out: <why>.]` in the message. These are T3's limits, kept defensively: the worker sends at most 4 `image` blocks (each at most 5 MiB, 10 MiB together, dropping larger ones itself) and never a `resource` block. A prompt left with no text and no upload sends nothing and says `Nothing was sent to T3 Code.` with the notes. Each upload is `t3_attachment_prepare_upload`, then a bearer-less POST of the bytes to the session origin plus `relativeUrl` (`src/uploads.ts`; only a path of the form `/api/attachments/upload/<token>` is taken, so the bytes never leave the loopback origin); a 404 means the address expired, and a lost connection may mean T3 restarted, so it is prepared again (`UPLOAD_TRIES`, 3 in all; preparing through `linkCall` signs in again where T3 now runs). The message goes with `t3_thread_send_attachments` when anything was uploaded, else `t3_thread_send`.
 - A pending `set_config_option` is applied with `t3_thread_configure` just before the send. The dirty flag is cleared before the selection is read, so a change made during the call is applied next time. If T3 refuses, the flag is set again and the message is not sent: one sentence, then `end_turn`.
 - The placeholder title is renamed once to the first line of the user's text.
 - The cursor starts at the thread's last item, so earlier activity is not relayed. `t3_thread_send` (mode `queue`) gives the run id; the send and recording the run id are one uninterruptible step (`sendOnce`, run with `Effect.disconnect`), so a cancel never loses the run.
-- The loop reads activity after the cursor (100 items a page), relays items of this run, then waits up to a second with `t3_thread_wait`. A cut text (over 20000 characters) is read whole with `itemId` and `textOffset` only where the relay needs it (`needsWholeText`): a message not yet sent whole, a to-do list, an MCP tool step not yet opened. The cursor stays before the first unfinished item, except a to-do list, which T3 keeps open for most of the run; an open to-do list is read again by its id each pass. A terminal status, or `idle`, ends the loop after one last read. Ten waits in a row with the run `waiting`, or `queued`/`preparing` while the thread is `waiting` or has pending requests, end the turn with a sentence.
+- The loop reads activity after the cursor (100 items a page), relays items of this run, then waits up to a second with `t3_thread_wait`. A cut text (over 20000 characters) is read whole with `itemId` and `textOffset` only where the relay needs it (`needsWholeText`): a message not yet sent whole, a to-do list, an MCP tool step not yet opened. The raw text read so far is kept per item, so a growing message is read on from its raw length (before status markers are stripped), not from the cut. Only a streaming message or thought holds the cursor (`holdsCursor`); any other open item of the run, such as a long command or a to-do list, lets the cursor pass and is read again by its id each pass (`readAgainById`). A terminal status, or `idle`, ends the loop after one last read. Ten waits in a row with the run `waiting`, or `queued`/`preparing` while the thread is `waiting` or has pending requests, end the turn with a sentence.
+- Questions: with an `ask` (only when `initialize` advertised `clientCapabilities.elicitation.form`, see `takesForms`), each pass runs `checkQuestions` (`src/acp/pending.ts`): `t3_pending_request` `list`, then `read` for each new request id. `elicitationFor` (`src/acp/questions.ts`, pure) turns its questions into one `elicitation/create` form (`oneOf` string for a single choice, plain string otherwise, required unless T3 marks the question optional), sent with the session id as an agent request (`t3-linear-ask-N`) whose answer the reader routes back. `accept` goes back with `respond` in T3's answer shape (`answersFrom`); `cancel` or `decline` leaves the question in T3 and ends the turn with "T3 Code is still waiting for an answer to its question" plus the thread's `https` link (`threadLink`). A request that leaves the list while its form is open was answered in T3: the turn stops waiting, and the late answer is dropped (a form cannot be withdrawn). An answer that starts a new run (message capability) is followed in the same turn: at once when the run has ended, else (an answer taken while the run was not `waiting`, which T3 queues behind it) once the run ends (`runAfter`). The `respond` is sent uninterruptibly but disconnected (`Effect.disconnect`), so a cancel or a closing session does not wait for it. `session/request_permission` is never sent. Approvals are not listed: the run waits, and the turn ends with the waiting sentence plus the link.
+- Reconnecting: every T3 call goes through `linkCall`. `isConnectionLost` covers `UNREACHABLE` (connection never made: `ECONNREFUSED` and the like, see `connectionCode` in `src/mcp.ts`), `CONNECTION_DROPPED` (it broke after the request may have arrived), `UNAUTHORISED` (401) and `SESSION_EXPIRED` (404 for a known `MCP-Session-Id`, T3 restarted on the same port). `SESSION_EXPIRED` first re-initialises with the same token; otherwise the link re-reads the runtime file, signs in again in a fresh child of the link's `parent` scope, records the new sign-in, then closes the old scope, whose release revokes the old token at the origin the runtime file now names (`revokeWhereRunning`), never at a port another program may hold. `parent` is forked from the session scope when the link opens, before the prompts' `FiberSet`, so a closing session stops its prompts before any token is revoked; a `closed` flag set from then on stops any new sign-in. One re-sign-in at a time per process (a semaphore in the agent state). A call marked `once` (`t3_thread_send`, `t3_thread_send_attachments`; T3 keys `clientRequestId` per sign-in) is not resent after `CONNECTION_DROPPED`: `sendOnce` reads the thread and takes a new `latestRunId` as the message's run, sending again only when none appeared. `respond` is resent; T3's "already answered" counts as delivered. The limit `T3_LINEAR_RECONNECT_SECONDS` (default 60) counts from the call's first failure, not from getting the lock; past it the call fails with `STOPPED_ANSWERING` and the link records `gaveUp`, so a later failure on the same sign-in within the limit tries once and gives up. Rename, upload and model-switch failures are otherwise ignored, but `STOPPED_ANSWERING` ends the turn (`failIfStopped`). The turn says only `STOPPED_SENTENCE` and answers `end_turn`. The relay cursor and run id live in the turn, so after a re-sign-in the loop carries on where it was.
 - Every open tool step is closed before the answer: `completed` for a finished run, `failed` otherwise, also on an unexpected failure (`Effect.onExit`). A failed run sends "The T3 run failed: <reason>." first. Any other failure sends one sentence and answers `end_turn`. Nothing is sent after the answer.
 - Notices, errors and bridge sentences go out with `sentence`: under the message id of the finished reply when nothing came after it, since the worker posts only the text after the last message id change or tool call; else under a new id.
+
+Resuming (`resumeThread`): `session/resume` looks the session id up in `session-aliases.json` in the state folder (`T3_LINEAR_STATE_HOME`, else `~/.t3-linear-worker`) first. A deleted thread answers `-32002` "The T3 thread for this session was not found.". An archived thread, or one whose worktree (or project root) is not where the given `cwd` belongs, is never unarchived: a replacement is opened in `cwd` exactly as `session/new` does, the alias is recorded, the OLD session id is returned (the worker keeps the id it sent), and the next prompt's first text says why the session moved. Without a `cwd`, or when the replacement cannot be opened, the answer is `-32002` with the reason (`ThreadGone`), so the worker starts a new session.
 
 `admitPrompt` records a prompt's cancel signal before its fiber starts, so a `session/cancel` read right after the prompt is not lost; a prompt cancelled while it waited for the lock answers `cancelled` without sending. On a cancel, the prompt waits for a send in flight, calls `t3_thread_interrupt` for the run (the wait and call bounded by 2 seconds together, the rest carrying on in the session's fibers), closes open tools as `failed` and answers `cancelled`. `session/close` and the end of input close the session scope, which interrupts the prompt fiber (it still answers `cancelled`) and revokes the token. The bridge's own close does not interrupt the T3 run; the worker sends `session/cancel` first when a turn is running.
 
@@ -198,10 +203,12 @@ Relay mapping, in `src/acp/relay.ts` (pure, keyed by item id because T3 rewrites
 
 Thread every read through the same `RelayState`: it remembers what was sent
 for each item, so a message that grew sends only its new end and a tool
-step opens once. Before answering the prompt, close whatever is still open.
+step opens once. Only a streaming message or thought holds the read
+position; a long command lets it pass and is read again by its id. Before
+answering the prompt, close whatever is still open.
 
 ```ts
-import { closeOpenTools, emptyRelay, relayItem, type SessionUpdate } from '../../../src/acp/relay.js'
+import { advanceCursor, closeOpenTools, emptyRelay, readAgainById, relayItem, type SessionUpdate } from '../../../src/acp/relay.js'
 import type { TimelineItem } from '../../../src/threads.js'
 
 // Two reads of the same message, as T3 rewrites it, then a command still running.
@@ -224,4 +231,19 @@ updates.push(...closeOpenTools(state, 'failed').updates)
 
 // 'Looking', ' at it now.', the command opened, then closed.
 export const sent: ReadonlyArray<SessionUpdate> = updates
+
+// In the latest read, the message is finished and the command still runs. The command does not
+// hold the read position, so the next read starts after it (2), and it is read again by its id
+// until it finishes.
+const latest = reads.slice(1)
+export const nextCursor: number = advanceCursor(0, latest, new Set(['run-1']))
+export const watched: ReadonlyArray<string> = latest.filter(readAgainById).map(
+  /**
+   * Names an item that is read again by its id.
+   *
+   * @param item - An open item of the run.
+   * @returns Its id.
+   */
+  (item) => item.itemId,
+)
 ```

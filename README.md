@@ -12,8 +12,9 @@ This is an independent project. It is not made or endorsed by Linear or by the m
 > [!IMPORTANT]
 > This project is in development and has no release yet. This build runs sessions: it opens a T3
 > thread for each Linear session, sends your messages, streams T3's work back to Linear, and handles
-> Stop and reconnecting after a restart. It also offers T3's models to Linear's picker and has the
-> `doctor` and `setup` commands. Images and packaging are still planned. The design comes from tests
+> Stop and reconnecting after a restart. It uploads images you attach, shows T3's questions in Linear
+> and signs in again when T3 restarts. It also offers T3's models to Linear's picker and has the
+> `doctor` and `setup` commands. Packaging is still planned. The design comes from tests
 > against T3 Code 0.1.15 and Linear's local coding worker build 818.1. The [sessions guide](docs/sessions.md)
 > covers what a session does in detail.
 
@@ -35,7 +36,10 @@ to T3 Code and reports T3's work back to Linear:
 | Open the thread in T3 | The full conversation is there, and you can type into it like any other T3 thread |
 | Press Stop in Linear | This program asks T3 to interrupt the run, and Linear shows the turn as stopped within 3 seconds |
 | Send a follow-up in Linear | T3 receives it when the current turn ends |
-| Restart the worker or your computer | The Linear session reconnects to the same T3 thread on its next message, once T3 is running. If the thread was deleted in T3, the session cannot continue |
+| Attach an image to a Linear message | The worker passes on up to 4 images, and this program uploads them to T3 and sends them with the message. Other files are not passed on |
+| Answer a question T3 asks | T3's question appears in Linear as a form, when the worker can show one, and your answer goes back to T3 |
+| Restart the worker or your computer | The Linear session reconnects to the same T3 thread on its next message, once T3 is running. If the thread was archived or works in another folder, a new thread takes its place. If the thread was deleted in T3, the session cannot continue |
+| Restart T3 Code during a session | This program signs in again and carries on, without sending your message twice. If T3 does not answer for about a minute, the turn ends with a sentence saying so |
 
 A **worktree** is a separate folder with its own branch, checked out from the same Git repository.
 The worker makes one for each session, so sessions do not touch each other's files or your own
@@ -186,6 +190,8 @@ Settings are environment variables. Put them in the `env` of the `t3` agent in t
 | `T3_LINEAR_MODELS` | `favorites` | `favorites` shows the models marked as favourites in T3. `all` shows every model T3 lists. |
 | `T3_LINEAR_RUNTIME_MODE` | `full-access` | T3's runtime mode for new threads: the setting that decides what the agent may do without asking you first. See [Security](#security). |
 | `T3_LINEAR_INSTRUCTIONS` | `forward` | `forward` passes the worker's instructions to the T3 agent once, with a line saying Linear's tools are not connected. `none` sends only your messages. |
+| `T3_LINEAR_RECONNECT_SECONDS` | `60` | How long a session keeps trying to reach T3 again after T3 restarts or refuses the sign-in, counted from the first failed call. |
+| `T3_LINEAR_STATE_HOME` | `~/.t3-linear-worker` | Folder for this program's own state: which new thread replaced an archived or moved one. |
 
 ## Security
 
@@ -197,7 +203,9 @@ Settings are environment variables. Put them in the `env` of the `t3` agent in t
   token for all your T3 projects, which T3 accepts for 30 days. The token stays in memory and is never
   written to disk. This program revokes it when the worker closes the session or closes the program's
   input, even while the model list is still loading; if the worker kills the program first, the token
-  stays valid until it expires.
+  stays valid until it expires. When T3 restarts or refuses the token partway through a session, this program
+  signs in again and revokes the old token where the runtime file says T3 now runs, if T3 still accepts the
+  request.
 - **Local only.** It talks to T3 only on your own machine, and refuses to send the pairing code or
   token to an address that is not a loopback address. It sends to `127.0.0.1` in place of
   `localhost`, so the name is never looked up. It trusts T3's runtime file only when the process it
@@ -212,11 +220,15 @@ Settings are environment variables. Put them in the `env` of the `t3` agent in t
   Linear uploads and the connectors you set up in Linear. The T3 agent has T3's own tools instead,
   including T3 subagents.
 - Threads run in T3's `full-access` mode by default, because T3's approval requests cannot be
-  answered from Linear yet. Set `T3_LINEAR_RUNTIME_MODE` to change it.
+  answered from Linear. Set `T3_LINEAR_RUNTIME_MODE` to change it.
+- A question T3 asks is shown in Linear only when the worker can show forms. A form answered in T3
+  first stays open in Linear until the turn ends, and an answer given there later is ignored.
 - Linear shows T3's activity about a second after it happens.
 - A follow-up sent from Linear while T3 is working waits for the current T3 turn to end.
-- Images and other files attached to a Linear message do not reach the T3 thread yet. Images are
-  planned.
+- The worker passes on at most 4 images with one message: GIF, JPEG, PNG or WebP, up to 5 MB each
+  and 10 MB together. It drops a larger image without saying so, and passes on no other files.
+  This program also keeps to T3's own limits and leaves out anything over them, with a sentence
+  in the message saying why.
 - Turns you start by typing in T3 do not appear in Linear. An optional setting is planned to show
   them, as quoted agent text rather than messages from you.
 - After you press Stop in Linear, activity in T3 is not shown in Linear until your next Linear message.
@@ -234,8 +246,8 @@ Settings are environment variables. Put them in the `env` of the `t3` agent in t
 - [x] Sign-in, live model list and `doctor`
 - [x] Linear to T3: messages in, activity streamed back
 - [x] Stop, follow-ups and reconnecting after a restart
-- [ ] Images, T3's questions in Linear, and signing in again when T3 restarts
-- [ ] Optional: show turns started in T3 in Linear, and pass T3's questions to Linear
+- [x] Images, T3's questions in Linear, and signing in again when T3 restarts
+- [ ] Optional: show turns started in T3 in Linear
 - [x] `setup`, which writes the worker's settings after asking
 - [ ] Packaging, documentation, macOS check and Windows in automated tests
 
