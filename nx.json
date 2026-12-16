@@ -18,9 +18,7 @@
     "version": {
       "specifierSource": "conventional-commits",
       "currentVersionResolver": "git-tag",
-      "versionActionsOptions": {
-        "skipLockFileUpdate": true
-      }
+      "versionActions": "scripts/version-actions.mjs"
     },
     "changelog": {
       "workspaceChangelog": {
