@@ -1,0 +1,8 @@
+{
+  "name": "t3-code-linear-worker",
+  "npm": {
+    "directory": "release",
+    "bundleTargets": ["@resnovas/t3-code-linear-worker:release-package"],
+    "sbomProjects": ["@resnovas/t3-code-linear-worker"]
+  }
+}

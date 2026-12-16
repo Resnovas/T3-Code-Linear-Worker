@@ -2,3 +2,7 @@ node_modules/
 dist/
 coverage/
 *.tsbuildinfo
+
+# Nx, used by the house release tooling
+.nx/
+release/

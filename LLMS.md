@@ -256,3 +256,17 @@ export const watched: ReadonlyArray<string> = latest.filter(readAgainById).map(
   (item) => item.itemId,
 )
 ```
+
+---
+
+## Release
+
+Releases go through the house release workflow only (`docs/releasing.md`; house `docs/workflows.md#release`). Never run `nx release` without `--dry-run`, and never `npm publish`, except the one first publish that guide describes.
+
+- `release.config.json`: no bundles; `npm.bundleTargets` runs the Nx target `@resnovas/t3-code-linear-worker:release-package` (the `release-package` script, `node scripts/prepare-release.mjs`), and `npm.directory` is `release`. It must be a target, not `npm.prepare`: the house publish step looks in `npm.directory` for source maps after the targets and before `prepare`, and fails when the folder is missing. It sets no `firstRelease`, so the first release is started by hand, and until then the release preview shows the house default v1.0.0.
+- `nx.json` holds only Nx release settings for the one root project (`@nx/js` gives its version actions). `projectChangelogs` is off, because the root project's changelog would be `CHANGELOG.md` twice.
+- The release commit is tagged and never merged, so `package.json` on `main` stays `0.0.0`. `src/version.ts` reads `version` from the `package.json` above `dist/` (or `src/`) at start-up; never write the version into the source.
+- `scripts/prepare-release.mjs` empties `dist/`, builds, then writes `release/` (gitignored): `dist/**/*.js` without maps, `README.md`, `LICENSE`, and a `package.json` keeping only the keys in `KEPT`, so no development script (`prepare` above all) ships.
+- `scripts/check-package.mjs` (helpers in `scripts/package-tools.mjs`, which run npm and the linked `.cmd` without shell word splitting) prepares `release/`, packs it, installs the tarball into a temporary `--prefix`, and runs the linked command (`--version`, `doctor --print-target`). CI's `package` job runs it on Linux, macOS and Windows; run it locally after changing `package.json`, `files`, `bin` or the build.
+- `docs/macos-check.md` is the hand check for macOS.
+- npm users get `toml` 4.x through `@effect/cli` (the `pnpm-workspace.yaml` override applies to this checkout only). It is safe only while `src/` uses no `fileParse`, `fileSchema` or `ConfigFile`; `tests/src/toml-advisory.spec.ts` enforces that. See `docs/releasing.md`.
