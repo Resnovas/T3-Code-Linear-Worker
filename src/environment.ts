@@ -17,6 +17,7 @@
 import { Config, Effect, Option } from 'effect'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { SessionFailed } from './errors.js'
 
 /**
  * Reads an environment variable through Effect's configuration, treating an
@@ -172,4 +173,84 @@ export const modelsMode: Effect.Effect<ModelsMode> = Effect.map(optionalVariable
  */
 function toModelsMode(value: Option.Option<string>): ModelsMode {
   return Option.isSome(value) && value.value.trim().toLowerCase() === 'all' ? 'all' : 'favorites'
+}
+
+/**
+ * T3's runtime modes: how much a thread's agent may do without asking.
+ *
+ * @example
+ * ```ts
+ * import { RUNTIME_MODES } from './environment.js'
+ *
+ * RUNTIME_MODES.includes('full-access') // => true
+ * ```
+ */
+export const RUNTIME_MODES = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'] as const
+
+/**
+ * One of T3's runtime modes.
+ *
+ * @example
+ * ```ts
+ * import type { RuntimeMode } from './environment.js'
+ *
+ * const mode: RuntimeMode = 'full-access'
+ * ```
+ */
+export type RuntimeMode = (typeof RUNTIME_MODES)[number]
+
+/**
+ * The runtime mode for new T3 threads from `T3_LINEAR_RUNTIME_MODE`:
+ * `full-access` when unset, because T3's approval requests cannot be answered
+ * from Linear. Only T3's four modes are accepted; any other value fails with
+ * a sentence naming them.
+ *
+ * @example
+ * ```ts
+ * import { Effect } from 'effect'
+ * import { runtimeMode } from './environment.js'
+ *
+ * Effect.runSync(runtimeMode) // => 'full-access'
+ * ```
+ */
+export const runtimeMode: Effect.Effect<RuntimeMode, SessionFailed> = Effect.flatMap(optionalVariable('T3_LINEAR_RUNTIME_MODE'), toRuntimeMode)
+
+/**
+ * Checks the raw variable against T3's runtime modes.
+ *
+ * @param value - The variable's value, when set.
+ * @returns The mode, or the failure naming the accepted values.
+ */
+function toRuntimeMode(value: Option.Option<string>): Effect.Effect<RuntimeMode, SessionFailed> {
+  if (Option.isNone(value)) return Effect.succeed('full-access')
+  const wanted = value.value.trim().toLowerCase()
+  for (const mode of RUNTIME_MODES) {
+    if (mode === wanted) return Effect.succeed(mode)
+  }
+  return Effect.fail(new SessionFailed({ message: 'T3_LINEAR_RUNTIME_MODE is ' + value.value + ', but it must be one of ' + RUNTIME_MODES.join(', ') + '.' }))
+}
+
+/**
+ * Whether the worker's instructions reach the T3 thread, from
+ * `T3_LINEAR_INSTRUCTIONS`: `none` drops them; anything else, or no value,
+ * forwards them with a note that Linear's tools are missing in T3.
+ *
+ * @example
+ * ```ts
+ * import { Effect } from 'effect'
+ * import { instructionsMode } from './environment.js'
+ *
+ * Effect.runSync(instructionsMode) // => 'forward'
+ * ```
+ */
+export const instructionsMode: Effect.Effect<'forward' | 'none'> = Effect.map(optionalVariable('T3_LINEAR_INSTRUCTIONS'), toInstructionsMode)
+
+/**
+ * Maps the raw variable to a mode.
+ *
+ * @param value - The variable's value, when set.
+ * @returns `none` only when asked for exactly, otherwise `forward`.
+ */
+function toInstructionsMode(value: Option.Option<string>): 'forward' | 'none' {
+  return Option.isSome(value) && value.value.trim().toLowerCase() === 'none' ? 'none' : 'forward'
 }

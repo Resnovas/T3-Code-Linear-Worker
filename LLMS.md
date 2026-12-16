@@ -32,7 +32,8 @@ A command-line program, `t3-linear-worker`, that Linear's local coding worker st
 
 What this build does:
 
-- `t3-linear-worker` with no arguments answers ACP. `initialize` advertises `mcpCapabilities.http` and session close and resume, and no prompt capabilities. A `session/new` is a real session only when its `mcpServers` contain `linear_workbench`; real sessions answer `-32603` "This build does not run sessions yet." The worker's sign-in probe (empty `clientCapabilities`) is answered from T3's runtime file alone and never signs in. Model discovery signs in, returns the session id and the full `configOptions`, and revokes the token on `session/close` before answering, or when standard input ends, even mid-discovery: input is read in its own fiber, so its end stops a discovery at once, except that a token request already sent is awaited for up to 3 seconds so its token can be revoked. The discovery answer's effort option lists every effort any model has, because the worker copies that one list to every model; `session/set_config_option` answers with the selected model's own efforts. A probe answers within 15 seconds: 9 for sign-in and models, up to 3 to finish a token step already sent, 3 for revocation.
+- `t3-linear-worker` with no arguments answers ACP. `initialize` advertises `mcpCapabilities.http` and session close and resume, and no prompt capabilities. A `session/new` is a real session only when its `mcpServers` contain `linear_workbench`. The worker's sign-in probe (empty `clientCapabilities`) is answered from T3's runtime file alone and never signs in. Model discovery signs in, returns the session id and the full `configOptions`, and revokes the token on `session/close` before answering, or when standard input ends, even mid-discovery: input is read in its own fiber, so its end stops a discovery at once, except that a token request already sent is awaited for up to 3 seconds so its token can be revoked. The discovery answer's effort option lists every effort any model has, because the worker copies that one list to every model; `session/set_config_option` answers with the selected model's own efforts. A probe answers within 15 seconds: 9 for sign-in and models, up to 3 to finish a token step already sent, 3 for revocation.
+- A real session signs in, reads the models, resolves the folder (real path, then git's common folder and top level), finds or creates the T3 project for the main checkout (`Linear: <folder>`), and reuses an empty placeholder thread there or launches one with no message. The session id is the T3 thread id, base64url encoded. `session/resume` reopens that thread; a missing thread answers `-32002`. `session/prompt` sends the message and relays the run's activity as `session/update` until the run ends; `session/cancel` interrupts it. See the Sessions section.
 - `t3-linear-worker doctor` checks the setup and changes nothing; `doctor --print-target` prints the worker's `t3` target entry.
 - `t3-linear-worker setup` writes that entry and the missing `vcs.knownCheckouts` to the worker's settings file after one confirmation (`--yes`, `--dry-run`, `--remove`, `--name`); see the setup section. It never changes T3's settings.
 
@@ -43,10 +44,12 @@ Code map, all under `src/`:
 | `locator.ts` | Reads `<T3 home>/userdata/server-runtime.json` (`T3CODE_HOME`, else `~/.t3`, with home found as `os.homedir()` does: `USERPROFILE` first on Windows, `HOME` elsewhere). Trusts it only when the process is alive and this user's (`EPERM` counts as gone), did not start after the file was written (Linux `/proc`), and the origin is `127.0.0.1`, `[::1]` or `localhost`. `localhost` is pinned to `127.0.0.1`. |
 | `t3-binary.ts` | Finds `t3`: `T3_LINEAR_T3_BIN`, `<T3 home>/bin`, `~/.local/bin`, then `PATH`; on Windows `t3.exe`, `t3.cmd`, `t3.bat` only. A `.exe` starts directly; a `.cmd` or `.bat` runs through `cmd.exe` as one fully quoted command line, refused if a word holds `%`, a quote or a line break. Retries once with jitter. |
 | `sign-in.ts` | Register, pairing code from `t3 auth pairing create`, decision with PKCE S256, form-encoded token, revoke. The session is a scoped resource whose finaliser revokes the token, held as `Redacted` in memory only. The revoke request is made interruptible, because finalisers are not, so `REVOKE_LIMIT` (3 s) really bounds it. The token request is never cut off from outside once sent, as T3 may already have issued the token: it runs in a daemon fiber bounded by its own 10 s step limit. A sign-in stopped meanwhile waits up to `GRANT_LIMIT` (3 s) for the answer and revokes the token; a later answer is revoked in the background. |
-| `mcp.ts` | A minimal MCP client over HTTP: `initialize`, `tools/call`, JSON or server-sent event answers, no `Origin` header. |
+| `mcp.ts` | A minimal MCP client over HTTP: `initialize`, `tools/call`, JSON or server-sent event answers, no `Origin` header. A refused tool keeps T3's error `code`; an unreachable T3 or a 401 gets `bridge_unreachable` or `bridge_unauthorised`. |
+| `threads.ts` | One `ToolCall` (name, arguments, answer schema) per T3 thread tool: project create, thread list, launch, read, send, wait, configure, update and interrupt. `T3Client.call` runs one. |
+| `workspace.ts` | Real paths, path comparison by platform, git lookups without `GIT_` variables, and the launch strategy: `root` from the main checkout, `existing_worktree` from a linked worktree. |
 | `catalog.ts` | Pure: T3's `orchestrator_capabilities` to the worker's model and effort pickers. |
 | `t3-client.ts` | The `T3Client` service (`Context.Tag`) over the modules above; `T3Client.layer` is the live client. The agent and `doctor` depend on the tag, so tests can provide their own layer. |
-| `acp/` | JSON-RPC framing, `session/new` classification and the agent. |
+| `acp/` | JSON-RPC framing, `session/new` classification, the agent (`agent.ts`), the session lifecycle and prompt loop (`session.ts`), prompt building (`prompt.ts`) and the pure activity mapping (`relay.ts`). |
 | `setup-plan.ts` | Pure: parse the worker's settings, plan the target and the folders, rewrite the JSON keeping every other key in order, describe the plan. |
 | `setup.ts` | The `setup` command: the doctor's T3 checks, the plan, `Prompt.confirm`, backup and atomic write. `thisProgramTarget` is the entry `doctor --print-target` prints. |
 | `doctor.ts`, `cli.ts`, `bin.ts` | The `doctor` report (and `cleanupReport`, which setup reuses), the `@effect/cli` commands and the entry point. |
@@ -55,8 +58,9 @@ Rules that matter here:
 
 - Standard output carries ACP only. Logs and failures go to standard error.
 - Never print, log or store a T3 token, and never send it anywhere but the loopback origin.
-- `-32000` means "T3 Code is not running or refused the sign-in", and only on `session/new`. The worker reads it, and phrases such as "session not found" or "not logged in", as signed out, so no other answer may use them.
-- Fixtures are synthetic. The fake T3 in `tests/support/fake-t3.ts` implements the four OAuth endpoints and `/mcp` in process.
+- `-32000` means "T3 Code is not running or refused the sign-in", on `session/new` and `session/resume` only. `-32002` means the session's T3 thread was not found, on `session/resume` only. The worker reads `-32000` and phrases such as "not logged in" as signed out, and `-32002` and phrases such as "session not found" as a lost session, so no other answer may use them: the agent rewords any other error message that would match.
+- After the `session/prompt` answer, send no `session/update` for that session: the worker treats it as a new turn that nobody started.
+- Fixtures are synthetic. The fake T3 in `tests/support/fake-t3.ts` implements the four OAuth endpoints and `/mcp` in process; `tests/support/fake-threads.ts` adds the thread tools with scripted runs, and `tests/support/git.ts` makes temporary checkouts.
 
 ---
 
@@ -151,4 +155,73 @@ const plan = planSetup(settings, {
 // The lines shown before the question, and the file's new text.
 export const shown = isSetUp(plan) ? [] : describeSetup(plan, '/home/example/.linear/local-coding-worker/config.json', true)
 export const text = renderSettings(applySetup(settings, plan))
+```
+
+---
+
+## Sessions
+
+`src/acp/session.ts` runs a real session; `src/acp/agent.ts` routes the ACP messages to it. A session holds its own scope (the sign-in lives there), the T3 connection, the model list, the thread id, the selection, a lock so only one prompt runs at a time, and a `FiberSet` for the prompt fibers. Each step is bounded: 9 seconds for sign-in and models, 30 for opening the thread, the MCP client's 20 seconds per call.
+
+Opening, in order (`openThread`):
+
+1. Fail with one sentence when T3 offers no models, `T3_LINEAR_RUNTIME_MODE` is not one of T3's four modes, or the folder cannot be resolved.
+2. Resolve the folder: real path, `git rev-parse --git-common-dir` and `--show-toplevel`. A common folder named `.git` makes its parent the project root; a folder outside git is its own root.
+3. Find the T3 project whose `workspaceRoot` has the same real path (case ignored on Windows and macOS), preferring one that is not archived, or create `Linear: <folder>`. If the create is refused because the folder is already registered, list again.
+4. Strategy `root` when the worktree is the main checkout, else `existing_worktree` with the worktree path.
+5. Reuse a thread titled `PLACEHOLDER_TITLE` with no items and no run whose worktree matches, made at least a minute ago and not held by a session of this process, and mark the selection to be applied; else launch one with no message, the selection and the runtime mode. The age rule keeps a session in another process from taking a thread another just opened.
+
+A prompt (`runPrompt`):
+
+- `buildMessage` joins the blocks: the worker's first text block is its instructions, sent once per session after `INSTRUCTIONS_NOTE` (or dropped with `T3_LINEAR_INSTRUCTIONS=none`); leading `/name` skill lines are stripped from the user's text; non-text blocks become one sentence saying they were left out.
+- A pending `set_config_option` is applied with `t3_thread_configure` just before the send. The dirty flag is cleared before the selection is read, so a change made during the call is applied next time. If T3 refuses, the flag is set again and the message is not sent: one sentence, then `end_turn`.
+- The placeholder title is renamed once to the first line of the user's text.
+- The cursor starts at the thread's last item, so earlier activity is not relayed. `t3_thread_send` (mode `queue`) gives the run id; the send and recording the run id are one uninterruptible step (`sendOnce`, run with `Effect.disconnect`), so a cancel never loses the run.
+- The loop reads activity after the cursor (100 items a page), relays items of this run, then waits up to a second with `t3_thread_wait`. A cut text (over 20000 characters) is read whole with `itemId` and `textOffset` only where the relay needs it (`needsWholeText`): a message not yet sent whole, a to-do list, an MCP tool step not yet opened. The cursor stays before the first unfinished item, except a to-do list, which T3 keeps open for most of the run; an open to-do list is read again by its id each pass. A terminal status, or `idle`, ends the loop after one last read. Ten waits in a row with the run `waiting`, or `queued`/`preparing` while the thread is `waiting` or has pending requests, end the turn with a sentence.
+- Every open tool step is closed before the answer: `completed` for a finished run, `failed` otherwise, also on an unexpected failure (`Effect.onExit`). A failed run sends "The T3 run failed: <reason>." first. Any other failure sends one sentence and answers `end_turn`. Nothing is sent after the answer.
+- Notices, errors and bridge sentences go out with `sentence`: under the message id of the finished reply when nothing came after it, since the worker posts only the text after the last message id change or tool call; else under a new id.
+
+`admitPrompt` records a prompt's cancel signal before its fiber starts, so a `session/cancel` read right after the prompt is not lost; a prompt cancelled while it waited for the lock answers `cancelled` without sending. On a cancel, the prompt waits for a send in flight, calls `t3_thread_interrupt` for the run (the wait and call bounded by 2 seconds together, the rest carrying on in the session's fibers), closes open tools as `failed` and answers `cancelled`. `session/close` and the end of input close the session scope, which interrupts the prompt fiber (it still answers `cancelled`) and revokes the token. The bridge's own close does not interrupt the T3 run; the worker sends `session/cancel` first when a turn is running.
+
+Relay mapping, in `src/acp/relay.ts` (pure, keyed by item id because T3 rewrites an item in place as it grows):
+
+| T3 item | `session/update` |
+| --- | --- |
+| `assistant_message` | `agent_message_chunk` with `messageId` set to the item id, only the new end of the text; status markers (`<!-- linear:status:... -->`) removed, and a marker still arriving held back |
+| `reasoning` | one `agent_thought_chunk` "Thinking" per item |
+| `command_execution`, `file_change`, `dynamic_tool`, `web_search`, `file_search`, `subagent`, `approval_request`, `user_input_request` | `tool_call` once (`in_progress`), a `tool_call_update` when the title becomes known (never from a cut text), and one closing update (`completed` or `failed`). A search's title and `rawInput` (`query` or `pattern`) come from the JSON text, also when cut |
+| `todo_list` | `plan`, only when the steps change |
+| `error`, `system_notice` | one sentence each, added to the finished reply when there is one; error texts are kept as the reason of a failed run |
+| `user_message`, `proposed_plan`, `checkpoint` and anything else | nothing |
+
+### Relay activity items as they grow
+
+Thread every read through the same `RelayState`: it remembers what was sent
+for each item, so a message that grew sends only its new end and a tool
+step opens once. Before answering the prompt, close whatever is still open.
+
+```ts
+import { closeOpenTools, emptyRelay, relayItem, type SessionUpdate } from '../../../src/acp/relay.js'
+import type { TimelineItem } from '../../../src/threads.js'
+
+// Two reads of the same message, as T3 rewrites it, then a command still running.
+const reads: ReadonlyArray<TimelineItem> = [
+  { position: 1, itemId: 'item-1', runId: 'run-1', type: 'assistant_message', status: 'running', text: 'Looking' },
+  { position: 1, itemId: 'item-1', runId: 'run-1', type: 'assistant_message', status: 'completed', text: 'Looking at it now.' },
+  { position: 2, itemId: 'item-2', runId: 'run-1', type: 'command_execution', status: 'running', text: '$ npm test\n' },
+]
+
+let state = emptyRelay
+const updates: Array<SessionUpdate> = []
+for (const item of reads) {
+  const step = relayItem(state, item)
+  state = step.state
+  updates.push(...step.updates)
+}
+
+// The run ended before the command reported back: close it as failed.
+updates.push(...closeOpenTools(state, 'failed').updates)
+
+// 'Looking', ' at it now.', the command opened, then closed.
+export const sent: ReadonlyArray<SessionUpdate> = updates
 ```

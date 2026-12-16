@@ -27,6 +27,8 @@ import {
   humanise,
   initialSelection,
   normaliseEffort,
+  selectionForThreadModel,
+  threadModelFor,
 } from '../../src/catalog.js'
 import { capabilities } from '../support/fixtures.js'
 
@@ -242,5 +244,39 @@ describe('discovery config options', () => {
     const plain = buildCatalog({ providers: [{ providerInstanceId: 'plain', displayName: 'Plain', models: [{ id: 'p' }] }] }, 'all')
     expect(discoveryConfigOptions(plain, initialSelection(plain)).map((option) => option.id)).toStrictEqual(['model'])
     expect(discoveryConfigOptions(plain, undefined)).toStrictEqual([])
+  })
+})
+
+describe('thread models', () => {
+  const catalog = buildCatalog(decoded, 'favorites')
+  const plain = buildCatalog({ providers: [{ providerInstanceId: 'plain', displayName: 'Plain', models: [{ id: 'p' }] }] }, 'all')
+
+  it('turns a selection into the model choice T3 takes', () => {
+    expect(threadModelFor(catalog, { model: 'beta/beta-one+turboMode', effort: 'high' })).toStrictEqual({
+      instanceId: 'beta',
+      model: 'beta-one',
+      options: [{ id: 'effort', value: 'high' }, { id: 'turboMode', value: true }],
+    })
+    expect(threadModelFor(catalog, { model: 'alpha/alpha-large', effort: undefined })).toStrictEqual({
+      instanceId: 'alpha',
+      model: 'alpha-large',
+      options: [{ id: 'reasoningEffort', value: 'low' }],
+    })
+    expect(threadModelFor(plain, { model: 'plain/p', effort: undefined })).toStrictEqual({ instanceId: 'plain', model: 'p', options: [] })
+    expect(threadModelFor(catalog, { model: 'missing/m', effort: undefined })).toBeUndefined()
+  })
+
+  it('finds the selection a thread runs on, whichever form its options take', () => {
+    expect(selectionForThreadModel(catalog, { instanceId: 'beta', model: 'beta-one', options: [{ id: 'effort', value: 'max' }, { id: 'ultracode', value: true }] }))
+      .toStrictEqual({ model: 'beta/beta-one+ultracode', effort: 'max' })
+    expect(selectionForThreadModel(catalog, { instanceId: 'beta', model: 'beta-one', options: { effort: 'high', turboMode: false } }))
+      .toStrictEqual({ model: 'beta/beta-one', effort: 'high' })
+    expect(selectionForThreadModel(catalog, { instanceId: 'beta', model: 'beta-one', options: { effort: 7 } }))
+      .toStrictEqual({ model: 'beta/beta-one', effort: 'medium' })
+    expect(selectionForThreadModel(catalog, { instanceId: 'gamma', model: 'gamma-default', options: null }))
+      .toStrictEqual({ model: 'gamma/gamma-default', effort: 'high' })
+    expect(selectionForThreadModel(catalog, { instanceId: 'alpha', model: 'alpha-large' })).toStrictEqual({ model: 'alpha/alpha-large', effort: 'low' })
+    expect(selectionForThreadModel(plain, { instanceId: 'plain', model: 'p', options: [] })).toStrictEqual({ model: 'plain/p', effort: undefined })
+    expect(selectionForThreadModel(catalog, { instanceId: 'alpha', model: 'unknown' })).toBeUndefined()
   })
 })

@@ -17,7 +17,7 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Effect, Fiber, Option, Redacted, TestClock } from 'effect'
 import { locateT3 } from '../../src/locator.js'
-import { callTool, connectMcp, eventData, findAnswer, listProjects, readCapabilities } from '../../src/mcp.js'
+import { callTool, connectMcp, eventData, findAnswer, listProjects, readCapabilities, toolFailure } from '../../src/mcp.js'
 import { signIn } from '../../src/sign-in.js'
 import { CLIENT_NAME, VERSION } from '../../src/version.js'
 import { type FakeT3Options, makeFakeT3 } from '../support/fake-t3.js'
@@ -128,4 +128,15 @@ describe('MCP client', () => {
       const error = yield* Fiber.join(fiber)
       expect(error.message).toBe('T3 Code did not answer the MCP call initialize within 20 seconds.')
     }).pipe(Effect.provide(platform)))
+})
+
+describe('toolFailure', () => {
+  it('keeps T3\'s code and sentence, and gives a plain sentence for anything else', () => {
+    const missing = toolFailure('t3_thread_read', '{"code":"thread_not_found","message":"Thread thr-synthetic was not found"}')
+    expect([missing.code, missing.message]).toStrictEqual(['thread_not_found', 'T3 Code refused the tool t3_thread_read: Thread thr-synthetic was not found.'])
+    expect(toolFailure('t3_thread_read', '{"code":"invalid_request","message":"No. "}').message).toBe('T3 Code refused the tool t3_thread_read: No.')
+    const plain = toolFailure('t3_thread_read', 'Something broke')
+    expect([plain.code, plain.message]).toStrictEqual([undefined, 'T3 Code reported an error from the tool t3_thread_read.'])
+    expect(toolFailure('t3_thread_read', undefined).code).toBeUndefined()
+  })
 })

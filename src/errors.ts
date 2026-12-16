@@ -91,7 +91,26 @@ export class SignInRefused extends Data.TaggedError('SignInRefused')<{ readonly 
  * new McpCallFailed({ method: 'initialize', message: 'The T3 Code MCP call initialize failed (status 500).' }).method // => 'initialize'
  * ```
  */
-export class McpCallFailed extends Data.TaggedError('McpCallFailed')<{ readonly method: string; readonly message: string }> {}
+export class McpCallFailed extends Data.TaggedError('McpCallFailed')<{
+  readonly method: string
+  readonly message: string
+  /** T3's error code, such as `thread_not_found`, when a tool reported a failure of its own. */
+  readonly code?: string
+}> {}
+
+/**
+ * A Linear session could not be opened, resumed or run in T3 Code for a reason
+ * this program found itself, such as a folder that does not exist or a setting
+ * with a value it does not accept.
+ *
+ * @example
+ * ```ts
+ * import { SessionFailed } from './errors.js'
+ *
+ * new SessionFailed({ message: 'T3 Code offers no models to run a session with.' })._tag // => 'SessionFailed'
+ * ```
+ */
+export class SessionFailed extends Data.TaggedError('SessionFailed')<{ readonly message: string }> {}
 
 /**
  * The worker closed standard input while a request was still being answered,

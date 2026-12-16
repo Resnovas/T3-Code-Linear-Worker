@@ -24,6 +24,31 @@ import { CLIENT_NAME, VERSION } from './version.js'
 /** The MCP protocol revision this program speaks; T3 accepted it in the recorded sign-in. */
 const PROTOCOL_VERSION = '2025-06-18'
 
+/**
+ * The code of a failure where T3 Code could not be reached at all, which reads
+ * as T3 not running rather than as a refusal.
+ *
+ * @example
+ * ```ts
+ * import { UNREACHABLE } from './mcp.js'
+ *
+ * UNREACHABLE // => 'bridge_unreachable'
+ * ```
+ */
+export const UNREACHABLE = 'bridge_unreachable'
+
+/**
+ * The code of a failure where T3 Code no longer accepted the sign-in.
+ *
+ * @example
+ * ```ts
+ * import { UNAUTHORISED } from './mcp.js'
+ *
+ * UNAUTHORISED // => 'bridge_unauthorised'
+ * ```
+ */
+export const UNAUTHORISED = 'bridge_unauthorised'
+
 const JsonRpcSuccess = Schema.Struct({ id: Schema.Union(Schema.Number, Schema.String), result: Schema.Unknown })
 const JsonRpcFailure = Schema.Struct({
   id: Schema.NullOr(Schema.Union(Schema.Number, Schema.String)),
@@ -38,9 +63,31 @@ const ToolResult = Schema.Struct({
   isError: Schema.optional(Schema.Boolean),
 })
 
+/** The JSON text T3 puts in a failed tool result: its tagged error with a code and a sentence. */
+const ToolFailure = Schema.parseJson(Schema.Struct({ code: Schema.String, message: Schema.String }))
+const decodeToolFailure = Schema.decodeUnknownOption(ToolFailure)
+
+/**
+ * One project as `t3_project_list` and `t3_project_create` describe it.
+ *
+ * @example
+ * ```ts
+ * import { Schema } from 'effect'
+ * import { ProjectRecord } from './mcp.js'
+ *
+ * Schema.decodeUnknownSync(ProjectRecord)({ id: 'p1', workspaceRoot: '/h/src/example' }).id // => 'p1'
+ * ```
+ */
+export const ProjectRecord = Schema.Struct({
+  id: Schema.String,
+  title: Schema.optional(Schema.String),
+  workspaceRoot: Schema.String,
+  archivedAt: Schema.optional(Schema.NullOr(Schema.String)),
+})
+
 const ProjectPage = Schema.Struct({
-  projects: Schema.Array(Schema.Struct({ id: Schema.String, title: Schema.optional(Schema.String), workspaceRoot: Schema.String })),
-  nextCursor: Schema.optional(Schema.NullOr(Schema.String)),
+  projects: Schema.Array(ProjectRecord),
+  nextCursor: Schema.optional(Schema.NullOr(Schema.Union(Schema.String, Schema.Number))),
 })
 
 /**
@@ -148,7 +195,8 @@ function post(connection: McpConnection, body: Readonly<Record<string, unknown>>
       if (Option.isSome(sessionId)) request = HttpClientRequest.setHeader(request, 'Mcp-Session-Id', sessionId.value)
       const response = yield* client.execute(request)
       if (response.status < 200 || response.status > 299) {
-        return yield* new McpCallFailed({ method, message: 'T3 Code answered the MCP call ' + method + ' with status ' + String(response.status) + '.' })
+        const code = response.status === 401 ? UNAUTHORISED : undefined
+        return yield* new McpCallFailed({ method, message: 'T3 Code answered the MCP call ' + method + ' with status ' + String(response.status) + '.', ...(code === undefined ? {} : { code }) })
       }
       const assigned = response.headers['mcp-session-id']
       if (assigned !== undefined && assigned !== '') yield* Ref.set(connection.sessionId, Option.some(assigned))
@@ -161,7 +209,7 @@ function post(connection: McpConnection, body: Readonly<Record<string, unknown>>
        *
        * @returns The failure shown to the user.
        */
-      RequestError: () => new McpCallFailed({ method, message: 'T3 Code did not answer the MCP call ' + method + '.' }),
+      RequestError: () => new McpCallFailed({ method, code: UNREACHABLE, message: 'T3 Code did not answer the MCP call ' + method + '.' }),
       /**
        * Reports a body that could not be read.
        *
@@ -287,7 +335,7 @@ export function callTool(connection: McpConnection, name: string, args: Readonly
          */
         () => failed,
       ))
-      if (result.isError === true) return yield* new McpCallFailed({ method: name, message: 'T3 Code reported an error from the tool ' + name + '.' })
+      if (result.isError === true) return yield* toolFailure(name, result.content?.[0]?.text)
       if (result.structuredContent !== undefined) return result.structuredContent
       const text = result.content?.[0]?.text
       if (text === undefined) return yield* failed
@@ -301,6 +349,29 @@ export function callTool(connection: McpConnection, name: string, args: Readonly
       ))
     },
   )
+}
+
+/**
+ * Turns a failed tool result into a failure that keeps T3's error code and
+ * sentence, so a caller can tell a missing thread from any other refusal. Text
+ * that is not T3's tagged error JSON gives a plain sentence without a code.
+ *
+ * @example
+ * ```ts
+ * import { toolFailure } from './mcp.js'
+ *
+ * toolFailure('t3_thread_send', '{"code":"thread_not_found","message":"Thread t1 was not found."}').code // => 'thread_not_found'
+ * ```
+ * @param name - The tool that failed.
+ * @param text - The first text content block of the failed result, if any.
+ * @returns The failure, with T3's code when it gave one.
+ */
+export function toolFailure(name: string, text: string | undefined): McpCallFailed {
+  const failure = text === undefined ? Option.none() : decodeToolFailure(text)
+  if (Option.isNone(failure)) return new McpCallFailed({ method: name, message: 'T3 Code reported an error from the tool ' + name + '.' })
+  const sentence = failure.value.message.trim()
+  const ending = /[.!?]$/.test(sentence) ? '' : '.'
+  return new McpCallFailed({ method: name, code: failure.value.code, message: 'T3 Code refused the tool ' + name + ': ' + sentence + ending })
 }
 
 /**
@@ -336,7 +407,7 @@ export function readCapabilities(connection: McpConnection): Effect.Effect<Capab
  * ```ts
  * import type { T3Project } from './mcp.js'
  *
- * const project: T3Project = { id: 'p1', title: 'Example', workspaceRoot: '/h/src/example' }
+ * const project: T3Project = { id: 'p1', title: 'Example', workspaceRoot: '/h/src/example', archived: false }
  * ```
  */
 export interface T3Project {
@@ -346,6 +417,8 @@ export interface T3Project {
   readonly title: string | undefined
   /** The folder the project works in. */
   readonly workspaceRoot: string
+  /** Whether the project is archived; T3 still lists archived projects. */
+  readonly archived: boolean
 }
 
 /**
@@ -369,7 +442,7 @@ export function listProjects(connection: McpConnection): Effect.Effect<ReadonlyA
      */
     function* () {
       const projects: Array<T3Project> = []
-      let cursor: string | undefined
+      let cursor: string | number | undefined
       for (let page = 0; page < 50; page += 1) {
         const raw = yield* callTool(connection, 't3_project_list', cursor === undefined ? { limit: 100 } : { limit: 100, cursor })
         const decoded = yield* Schema.decodeUnknown(ProjectPage)(raw).pipe(Effect.orElseFail(
@@ -380,11 +453,27 @@ export function listProjects(connection: McpConnection): Effect.Effect<ReadonlyA
            */
           () => new McpCallFailed({ method: 't3_project_list', message: 'T3 Code listed its projects in a shape this program does not understand.' }),
         ))
-        for (const project of decoded.projects) projects.push({ id: project.id, title: project.title, workspaceRoot: project.workspaceRoot })
+        for (const project of decoded.projects) projects.push(toProject(project))
         if (decoded.nextCursor === undefined || decoded.nextCursor === null) break
         cursor = decoded.nextCursor
       }
       return projects
     },
   )
+}
+
+/**
+ * Turns a decoded project record into the shape this program uses.
+ *
+ * @example
+ * ```ts
+ * import { toProject } from './mcp.js'
+ *
+ * toProject({ id: 'p1', workspaceRoot: '/h/src/example', archivedAt: null }).archived // => false
+ * ```
+ * @param record - The project as T3 described it.
+ * @returns The fields this program uses.
+ */
+export function toProject(record: typeof ProjectRecord.Type): T3Project {
+  return { id: record.id, title: record.title, workspaceRoot: record.workspaceRoot, archived: record.archivedAt !== undefined && record.archivedAt !== null }
 }

@@ -16,7 +16,7 @@
 
 import { describe, expect, it } from '@effect/vitest'
 import { Option } from 'effect'
-import { encodeError, encodeResult, ErrorCode, parseLine } from '../../../src/acp/framing.js'
+import { encodeError, encodeNotification, encodeResult, ErrorCode, parseLine } from '../../../src/acp/framing.js'
 
 describe('parseLine', () => {
   it('reads a request and strips a trailing carriage return', () => {
@@ -46,5 +46,12 @@ describe('encoding', () => {
   it('writes results and errors as single-line JSON-RPC', () => {
     expect(encodeResult(3, { ok: true })).toBe('{"jsonrpc":"2.0","id":3,"result":{"ok":true}}')
     expect(encodeError('x', ErrorCode.internal, 'No.')).toBe('{"jsonrpc":"2.0","id":"x","error":{"code":-32603,"message":"No."}}')
+  })
+})
+
+describe('encodeNotification', () => {
+  it('writes one line of JSON with no id', () => {
+    expect(encodeNotification('session/update', { sessionId: 's1' })).toBe('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1"}}')
+    expect(ErrorCode.sessionNotFound).toBe(-32002)
   })
 })

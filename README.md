@@ -10,11 +10,12 @@ This is an independent project. It is not made or endorsed by Linear or by the m
 [![Built with Effect](https://img.shields.io/badge/built%20with-Effect-black)](https://effect.website)
 
 > [!IMPORTANT]
-> This project is in development and has no release yet. This build signs in to T3 Code, offers T3's
-> models to Linear's picker, answers the worker's availability checks and has the `doctor` and
-> `setup` commands. It does not run sessions yet: everything else below describes the planned first
-> release. The design comes from tests against T3 Code 0.1.15 and Linear's local coding worker build
-> 818.1.
+> This project is in development and has no release yet. This build runs sessions: it opens a T3
+> thread for each Linear session, sends your messages, streams T3's work back to Linear, and handles
+> Stop and reconnecting after a restart. It also offers T3's models to Linear's picker and has the
+> `doctor` and `setup` commands. Images and packaging are still planned. The design comes from tests
+> against T3 Code 0.1.15 and Linear's local coding worker build 818.1. The [sessions guide](docs/sessions.md)
+> covers what a session does in detail.
 
 ## What it does
 
@@ -32,7 +33,7 @@ to T3 Code and reports T3's work back to Linear:
 | Pick a model and effort in Linear | The thread runs on that T3 provider and model. Switching to another provider partway through a session is untested |
 | Read the session in Linear | T3's replies, tool steps and plans appear in Linear as the thread works, about a second behind. Linear shows each tool step's name and command, not its output, and shows reasoning only as a thinking indicator |
 | Open the thread in T3 | The full conversation is there, and you can type into it like any other T3 thread |
-| Press Stop in Linear | This program asks T3 to interrupt the run, and Linear shows the turn as stopped within a few seconds |
+| Press Stop in Linear | This program asks T3 to interrupt the run, and Linear shows the turn as stopped within 3 seconds |
 | Send a follow-up in Linear | T3 receives it when the current turn ends |
 | Restart the worker or your computer | The Linear session reconnects to the same T3 thread on its next message, once T3 is running. If the thread was deleted in T3, the session cannot continue |
 
@@ -61,7 +62,8 @@ flowchart LR
    [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server, which lets other programs
    start and read T3 threads. It signs in with a one-time pairing code that it creates with T3's own
    `t3` command. There is no browser step and no stored password.
-3. On the first message it opens a T3 thread in the worker's worktree and sends the message.
+3. When the session starts, it opens a T3 thread in the worker's worktree. Each Linear message is
+   sent to that thread.
 4. It reads the thread's activity and streams it back to Linear until the turn ends.
 
 It keeps no database. It gives the worker the T3 thread's ID as the session ID, and the worker saves
@@ -80,7 +82,7 @@ that ID, so a session can reconnect after a restart.
 
 | Command | Status | What it does |
 | --- | --- | --- |
-| `t3-linear-worker` | In this build, partly | Speaks ACP on standard input and output for the worker. It answers the worker's checks and model list requests; sessions are planned. |
+| `t3-linear-worker` | In this build | Speaks ACP on standard input and output for the worker. It answers the worker's checks and model list requests, and runs sessions. |
 | `t3-linear-worker doctor` | In this build | Checks your setup and changes nothing. See below. |
 | `t3-linear-worker doctor --print-target` | In this build | Prints the `t3` agent entry for the worker's settings, with the full paths to Node.js and this program. It does not write it. |
 | `t3-linear-worker setup` | In this build | Writes that entry and the missing known checkouts to the worker's settings, after showing the plan and asking. Options `--yes`, `--dry-run`, `--remove` and `--name`. See below. |
@@ -172,8 +174,7 @@ date.
 ## Settings
 
 > [!NOTE]
-> This build reads `T3CODE_HOME`, `T3_LINEAR_T3_BIN` and `T3_LINEAR_MODELS`. The other two are
-> planned. Names may change before the first release.
+> Names may change before the first release.
 
 Settings are environment variables. Put them in the `env` of the `t3` agent in the worker's settings.
 `setup` keeps that `env` when it replaces the entry.
@@ -184,7 +185,7 @@ Settings are environment variables. Put them in the `env` of the `t3` agent in t
 | `T3_LINEAR_T3_BIN` | found automatically | Full path to T3's `t3` command, when it is not found in T3's folder or on `PATH`. |
 | `T3_LINEAR_MODELS` | `favorites` | `favorites` shows the models marked as favourites in T3. `all` shows every model T3 lists. |
 | `T3_LINEAR_RUNTIME_MODE` | `full-access` | T3's runtime mode for new threads: the setting that decides what the agent may do without asking you first. See [Security](#security). |
-| `T3_LINEAR_WORKER_INSTRUCTIONS` | `forward` | `forward` passes the worker's instructions to the T3 agent unchanged. `none` sends only your message. |
+| `T3_LINEAR_INSTRUCTIONS` | `forward` | `forward` passes the worker's instructions to the T3 agent once, with a line saying Linear's tools are not connected. `none` sends only your messages. |
 
 ## Security
 
@@ -207,18 +208,23 @@ Settings are environment variables. Put them in the `env` of the `t3` agent in t
 
 ## Known limits
 
-- Linear's own session tools are not available to the T3 agent: Linear child agents, Linear uploads
-  and the connectors you set up in Linear. The T3 agent has T3's own tools instead, including T3
-  subagents.
-- Images attached to a Linear message are planned to reach the T3 thread. Other attached files are not.
-- A follow-up sent from Linear while T3 is working is delivered when the current turn ends.
-- By default, turns you start by typing in T3 do not appear in Linear. An optional setting is planned
-  to show them, as quoted agent text rather than messages from you.
+- Linear's own session tools (its MCP tools) are not available to the T3 agent: Linear child agents,
+  Linear uploads and the connectors you set up in Linear. The T3 agent has T3's own tools instead,
+  including T3 subagents.
+- Threads run in T3's `full-access` mode by default, because T3's approval requests cannot be
+  answered from Linear yet. Set `T3_LINEAR_RUNTIME_MODE` to change it.
+- Linear shows T3's activity about a second after it happens.
+- A follow-up sent from Linear while T3 is working waits for the current T3 turn to end.
+- Images and other files attached to a Linear message do not reach the T3 thread yet. Images are
+  planned.
+- Turns you start by typing in T3 do not appear in Linear. An optional setting is planned to show
+  them, as quoted agent text rather than messages from you.
 - After you press Stop in Linear, activity in T3 is not shown in Linear until your next Linear message.
-- When the worker updates itself or your computer sleeps, the worker stops the running turn, and this
-  program interrupts the T3 run too.
-- After about ten minutes without activity the worker closes its side of the session. The T3 thread
-  keeps going, and the next Linear message reconnects it.
+- When the worker updates itself or your computer sleeps, the worker can stop the running turn, and
+  the T3 run with it.
+- After about ten minutes without activity the worker closes its side of the session. A Linear turn
+  still running is stopped first, which interrupts its T3 run; otherwise the T3 thread is left as it
+  is, and the next Linear message reconnects it.
 - If the worker starts before T3 Code, for example after a reboot, Linear shows the `t3` agent as
   signed out and checks again after a delay of up to ten minutes.
 - The worker keeps a copy of the model list; see [Models](#models).
@@ -226,8 +232,9 @@ Settings are environment variables. Put them in the `env` of the `t3` agent in t
 ## Roadmap
 
 - [x] Sign-in, live model list and `doctor`
-- [ ] Linear to T3: messages in, activity streamed back
-- [ ] Stop, follow-ups, reconnecting after a restart, and images
+- [x] Linear to T3: messages in, activity streamed back
+- [x] Stop, follow-ups and reconnecting after a restart
+- [ ] Images, T3's questions in Linear, and signing in again when T3 restarts
 - [ ] Optional: show turns started in T3 in Linear, and pass T3's questions to Linear
 - [x] `setup`, which writes the worker's settings after asking
 - [ ] Packaging, documentation, macOS check and Windows in automated tests
