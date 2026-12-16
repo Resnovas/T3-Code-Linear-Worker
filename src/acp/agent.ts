@@ -32,7 +32,9 @@ import { type Answer, encodeError, encodeNotification, encodeRequest, encodeResu
 import type { Ask } from './pending.js'
 import { sessionIdFor, threadIdFrom } from './prompt.js'
 import { messageChunk, type SessionUpdate } from './relay.js'
-import { admitPrompt, type LoadedT3, makeThreadSession, type OpenedThread, openThread, requestCancel, resumeThread, runPrompt, type StopReason, type ThreadSession } from './session.js'
+import { admitPrompt, type Emit, type LoadedT3, makeThreadSession, type OpenedThread, openThread, requestCancel, resumeThread, runPrompt, type StopReason, type ThreadSession } from './session.js'
+import { startWatching, stopBackground } from './foreign.js'
+import { takesBackground } from './watch.js'
 
 /** The longest finding or making the T3 project and thread may take once signed in. */
 const OPEN_LIMIT = Duration.seconds(30)
@@ -144,7 +146,9 @@ const Resume = Schema.Struct({ sessionId: Schema.String, cwd: Schema.optional(Sc
 const ConfigChange = Schema.Struct({ sessionId: Schema.String, configId: Schema.String, value: Schema.String })
 const NewSession = Schema.Struct({ cwd: Schema.String })
 const Prompt = Schema.Struct({ sessionId: Schema.String, prompt: Schema.Array(Schema.Unknown) })
+const ToolCancel = Schema.Struct({ sessionId: Schema.String, toolCallId: Schema.String })
 const decodeSessionRef = Schema.decodeUnknownOption(SessionRef)
+const decodeToolCancel = Schema.decodeUnknownOption(ToolCancel)
 const decodeResume = Schema.decodeUnknownOption(Resume)
 const decodeConfigChange = Schema.decodeUnknownOption(ConfigChange)
 const decodeNewSession = Schema.decodeUnknownOption(NewSession)
@@ -375,6 +379,7 @@ function answerThreadSession(
       const previous = HashMap.get(yield* Ref.get(state.sessions), sessionId)
       if (Option.isSome(previous) && previous.value._tag !== 'probe') yield* Scope.close(previous.value.scope, Exit.void)
       yield* Ref.update(state.sessions, HashMap.set<string, OpenSession>(sessionId, session))
+      yield* startWatching(session, updatesFor(state, sessionId), takesBackground(yield* Ref.get(state.clientCapabilities)))
       return ok({ sessionId, configOptions: configOptions(session.catalog, yield* Ref.get(session.selection)) })
     },
   )
@@ -560,6 +565,35 @@ function answerClose(state: AgentState, params: unknown): Effect.Effect<Reply> {
 }
 
 /**
+ * Answers the worker's `tool_call/cancel` request for the background work a
+ * session reported, the relay of a run started in T3: the relay stops and
+ * the session is muted until the next prompt, while the run goes on in T3.
+ *
+ * @param state - The agent state.
+ * @param params - The request parameters.
+ * @returns The reply, an empty result once the relay is stopped.
+ */
+function answerToolCancel(state: AgentState, params: unknown): Effect.Effect<Reply> {
+  return Effect.gen(
+    /**
+     * Decodes the request and stops the session's relay.
+     *
+     * @returns The reply.
+     */
+    function* () {
+      const request = decodeToolCancel(params)
+      if (Option.isNone(request)) return failure(ErrorCode.invalidParams, 'The tool_call/cancel parameters are not valid.')
+      const found = yield* findThreadSession(state, request.value.sessionId)
+      if (Either.isLeft(found)) return found.left
+      const watch = found.right.watch
+      if (watch === undefined) return failure(ErrorCode.invalidParams, 'That session reports no background work.')
+      yield* stopBackground(watch, (yield* Ref.get(found.right.cancels)).length > 0)
+      return ok({})
+    },
+  )
+}
+
+/**
  * Answers one request.
  *
  * @param state - The agent state.
@@ -581,6 +615,8 @@ function answer(state: AgentState, method: string, params: unknown): Effect.Effe
       return answerClose(state, params)
     case 'session/resume':
       return answerResume(state, params)
+    case 'tool_call/cancel':
+      return answerToolCancel(state, params)
     default:
       return Effect.succeed(failure(ErrorCode.methodNotFound, 'The method ' + method + ' is not supported by this agent.'))
   }
@@ -723,6 +759,25 @@ function takeAnswer(state: AgentState, id: RequestId, answer: Answer): Effect.Ef
 }
 
 /**
+ * Makes the way one session's updates reach the worker.
+ *
+ * @param state - The agent state.
+ * @param sessionId - The session the updates belong to.
+ * @returns Sends one `session/update` for the session.
+ */
+function updatesFor(state: AgentState, sessionId: string): Emit {
+  return (
+    /**
+     * Writes one update as a notification.
+     *
+     * @param update - The `update` object of the notification.
+     * @returns An effect that writes one line.
+     */
+    (update: SessionUpdate) => state.write(encodeNotification('session/update', { sessionId, update }))
+  )
+}
+
+/**
  * Answers one prompt in a fiber of the session's own, so that `session/cancel`,
  * `session/set_config_option` and `session/close` are handled while it runs.
  * The prompt is answered exactly once: with its stop reason, with `cancelled`
@@ -737,13 +792,7 @@ function takeAnswer(state: AgentState, id: RequestId, answer: Answer): Effect.Ef
  * @returns An effect that starts the fiber.
  */
 function startPrompt(state: AgentState, session: ThreadSession, sessionId: string, id: RequestId, blocks: ReadonlyArray<unknown>): Effect.Effect<void, never, AgentServices> {
-  /**
-   * Sends one update for this session.
-   *
-   * @param update - The `update` object of the notification.
-   * @returns An effect that writes one line.
-   */
-  const emit = (update: SessionUpdate): Effect.Effect<void> => state.write(encodeNotification('session/update', { sessionId, update }))
+  const emit = updatesFor(state, sessionId)
   /**
    * Asks the worker one question for this session.
    *

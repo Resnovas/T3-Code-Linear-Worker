@@ -285,6 +285,37 @@ function toReconnectLimit(value: Option.Option<string>): Duration.Duration {
   return Duration.seconds(Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_RECONNECT_SECONDS)
 }
 
+/** How often, in seconds, an open session looks at its thread between Linear prompts when no value is set. */
+const DEFAULT_WATCH_SECONDS = 5
+
+/**
+ * How often an open session looks at its T3 thread between Linear prompts,
+ * for runs started in T3 Code, from `T3_LINEAR_WATCH_SECONDS`: a number of
+ * seconds, fractions allowed, 5 when unset or not a number. `0` turns the
+ * watching off, and with it everything that relays runs started in T3.
+ *
+ * @example
+ * ```ts
+ * import { Duration, Effect, Option } from 'effect'
+ * import { watchInterval } from './environment.js'
+ *
+ * Option.map(Effect.runSync(watchInterval), Duration.toSeconds) // => Option.some(5)
+ * ```
+ */
+export const watchInterval: Effect.Effect<Option.Option<Duration.Duration>> = Effect.map(optionalVariable('T3_LINEAR_WATCH_SECONDS'), toWatchInterval)
+
+/**
+ * Maps the raw variable to an interval.
+ *
+ * @param value - The variable's value, when set.
+ * @returns The interval, or none when watching is off.
+ */
+function toWatchInterval(value: Option.Option<string>): Option.Option<Duration.Duration> {
+  const seconds = Option.isSome(value) && value.value.trim() !== '' ? Number(value.value.trim()) : Number.NaN
+  if (!Number.isFinite(seconds) || seconds < 0) return Option.some(Duration.seconds(DEFAULT_WATCH_SECONDS))
+  return seconds === 0 ? Option.none() : Option.some(Duration.seconds(seconds))
+}
+
 /**
  * The folder where this program keeps its own small state, such as which T3
  * thread replaced the thread of a resumed session: `T3_LINEAR_STATE_HOME`

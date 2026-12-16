@@ -327,6 +327,9 @@ export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, n
           if (threadAnswer !== undefined) {
             result = await threadAnswer
             if (options.dropAnswer?.(message.params.name, message.params.arguments ?? {}) === true) return request.socket.destroy()
+            // Bad parameters come back as a JSON-RPC error, as T3's MCP server sends them.
+            const refusal = (result as { rpcError?: unknown } | null)?.rpcError
+            if (refusal !== undefined) return json(200, { jsonrpc: '2.0', id: message.id, error: refusal })
           } else if (message.method === 'initialize') {
             mcpSession += 1
             mcpSessions.add(`mcp-session-${mcpSession}`)

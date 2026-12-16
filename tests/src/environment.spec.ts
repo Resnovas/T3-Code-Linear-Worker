@@ -29,6 +29,7 @@ import {
   stateDirectory,
   t3BinaryOverride,
   t3HomeDirectory,
+  watchInterval,
 } from '../../src/environment.js'
 
 const withVariables = (entries: ReadonlyArray<readonly [string, string]>) => Effect.withConfigProvider(ConfigProvider.fromMap(new Map(entries)))
@@ -97,6 +98,17 @@ describe('reconnect and state settings', () => {
       expect(Duration.toSeconds(yield* reconnectLimit.pipe(withVariables([['T3_LINEAR_RECONNECT_SECONDS', ' 2.5 ']])))).toBe(2.5)
       expect(Duration.toSeconds(yield* reconnectLimit.pipe(withVariables([['T3_LINEAR_RECONNECT_SECONDS', '0']])))).toBe(60)
       expect(Duration.toSeconds(yield* reconnectLimit.pipe(withVariables([['T3_LINEAR_RECONNECT_SECONDS', 'soon']])))).toBe(60)
+    }))
+
+  it.effect('watches threads every 5 seconds unless another number of seconds is set, and not at all for 0', () =>
+    Effect.gen(function* () {
+      const seconds = (interval: Option.Option<Duration.Duration>) => Option.map(interval, Duration.toSeconds)
+      expect(seconds(yield* watchInterval.pipe(withVariables([])))).toStrictEqual(Option.some(5))
+      expect(seconds(yield* watchInterval.pipe(withVariables([['T3_LINEAR_WATCH_SECONDS', ' 0.5 ']])))).toStrictEqual(Option.some(0.5))
+      expect(seconds(yield* watchInterval.pipe(withVariables([['T3_LINEAR_WATCH_SECONDS', '0']])))).toStrictEqual(Option.none())
+      expect(seconds(yield* watchInterval.pipe(withVariables([['T3_LINEAR_WATCH_SECONDS', '-1']])))).toStrictEqual(Option.some(5))
+      expect(seconds(yield* watchInterval.pipe(withVariables([['T3_LINEAR_WATCH_SECONDS', 'often']])))).toStrictEqual(Option.some(5))
+      expect(seconds(yield* watchInterval.pipe(withVariables([['T3_LINEAR_WATCH_SECONDS', ' ']])))).toStrictEqual(Option.some(5))
     }))
 
   it.effect('keeps its state in the configured folder, else in the home folder', () =>
