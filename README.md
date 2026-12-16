@@ -6,7 +6,7 @@ This is an independent project. It is not made or endorsed by Linear or by the m
 
 [![Status: in development](https://img.shields.io/badge/status-in%20development-orange)](#roadmap)
 [![Licence: FCL-1.0-MIT](https://img.shields.io/badge/licence-FCL--1.0--MIT-blue)](#licence)
-[![Platforms: Linux, macOS and Windows planned](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows%20(planned)-lightgrey)](#requirements)
+[![Platforms: Linux, macOS and Windows](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#requirements)
 [![Built with Effect](https://img.shields.io/badge/built%20with-Effect-black)](https://effect.website)
 
 > [!IMPORTANT]
@@ -14,7 +14,8 @@ This is an independent project. It is not made or endorsed by Linear or by the m
 > thread for each Linear session, sends your messages, streams T3's work back to Linear, and handles
 > Stop and reconnecting after a restart. It uploads images you attach, shows T3's questions in Linear
 > and signs in again when T3 restarts. It shows runs you start in T3 in Linear too, offers T3's
-> models to Linear's picker and has the `doctor` and `setup` commands. Packaging is still planned.
+> models to Linear's picker and has the `doctor` and `setup` commands. It is packaged for npm, but
+> the first release is not published yet.
 > The design comes from tests against T3 Code 0.1.15 and Linear's local coding worker build 818.1.
 > The [sessions guide](docs/sessions.md) covers what a session does in detail.
 
@@ -80,8 +81,9 @@ that ID, so a session can reconnect after a restart.
   with version 0.1.15 only.
 - Linear's local coding worker, installed and signed in.
 - [Node.js](https://nodejs.org) 24 or later.
-- Linux. macOS and Windows are planned: macOS will be tested by hand, and Windows will be checked by
-  automated tests until someone tests it by hand.
+- Linux, macOS or Windows. The tests, and a check that installs the package and starts the command,
+  run on all three for every change. Only Linux has been tested by hand so far; a hand check on macOS
+  is planned ([checklist](docs/macos-check.md)).
 
 ## Commands
 
@@ -95,13 +97,18 @@ that ID, so a session can reconnect after a restart.
 ## Install and set up
 
 > [!NOTE]
-> The package is not published yet. `setup` is in this build.
+> The first release is not on npm yet. Until it is, the install command below fails.
 
-1. Install the package:
+1. Install the package with npm, or with `pnpm add --global` and the same name:
 
    ```shell
-   pnpm add --global @resnovas/t3-code-linear-worker
+   npm install --global @resnovas/t3-code-linear-worker
    ```
+
+   npm may warn that `@parcel/watcher` and `msgpackr-extract` have install scripts it did not run.
+   They come with a library this program uses, and this program needs neither, so leave them off.
+   `npm audit` may also report `toml`; this program never parses TOML, as the
+   [release guide](docs/releasing.md#known-advisory-toml) explains.
 
 2. Run setup with T3 Code open:
 
@@ -254,7 +261,8 @@ Settings are environment variables. Put them in the `env` of the `t3` agent in t
 - [x] Images, T3's questions in Linear, and signing in again when T3 restarts
 - [x] Optional: show turns started in T3 in Linear
 - [x] `setup`, which writes the worker's settings after asking
-- [ ] Packaging, documentation, macOS check and Windows in automated tests
+- [x] Packaging for npm, documentation, and Windows and macOS in automated tests
+- [ ] The first release on npm, and a hand check on macOS
 
 Tests replay synthetic message sequences, shaped like a real Linear worker's, against a stand-in T3
 that runs inside the test.

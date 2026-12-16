@@ -14,18 +14,35 @@
  * DELETING THIS NOTICE AUTOMATICALLY VOIDS YOUR LICENSE.
  */
 
+import { readFileSync } from 'node:fs'
+
+/**
+ * Reads the package's version from the package.json above `dist/` (or
+ * `src/`), which every install of the package has.
+ *
+ * @returns The `version` field, or `'unknown'` when it is not a string.
+ */
+const readVersion = (): string => {
+  const manifest: unknown = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  return typeof manifest === 'object' && manifest !== null && 'version' in manifest && typeof manifest.version === 'string'
+    ? manifest.version
+    : 'unknown'
+}
+
 /**
  * This program's version, reported to the worker on `initialize` and by the
- * CLI. Kept in step with `package.json` by hand.
+ * CLI. It is read from the package's own `package.json` when the program
+ * starts, because a release writes the version there only: the release commit
+ * that carries it is tagged, never merged, so the source keeps `0.0.0`.
  *
  * @example
  * ```ts
  * import { VERSION } from './version.js'
  *
- * VERSION // => '0.0.0'
+ * VERSION // => '0.1.0' in the published 0.1.0, '0.0.0' in a checkout
  * ```
  */
-export const VERSION = '0.0.0'
+export const VERSION: string = readVersion()
 
 /**
  * The name this program gives T3 Code: the OAuth client it registers and the

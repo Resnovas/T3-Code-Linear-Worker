@@ -207,4 +207,4 @@ waiting sentence above after about ten seconds.
 
 These are planned for later steps:
 
-- A published package.
+- The first release on npm (see [releasing](releasing.md)).
