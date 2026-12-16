@@ -53,21 +53,35 @@ export const prompt = (id: number, sessionId: string, texts: ReadonlyArray<strin
 export const cancel = (sessionId: string) => ({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } })
 export const close = (id: number, sessionId: string) => ({ jsonrpc: '2.0', id, method: 'session/close', params: { sessionId } })
 export const setOption = (id: number, sessionId: string, configId: string, value: string) => ({ jsonrpc: '2.0', id, method: 'session/set_config_option', params: { sessionId, configId, value } })
+/** The worker's request to stop background work a session reported, as Linear's Stop sends it. */
+export const toolCancel = (id: number, sessionId: string, toolCallId: string) => ({ jsonrpc: '2.0', id, method: 'tool_call/cancel', params: { sessionId, toolCallId } })
 
 /** Adds environment variables in front of the fake's own. */
 export const withVariables = (fake: FakeT3, variables: Readonly<Record<string, string>>) =>
   ConfigProvider.orElse(ConfigProvider.fromMap(new Map(Object.entries(variables))), () => fake.config)
 
+/** How long a conversation stays open. */
+export interface ConverseOptions {
+  /**
+   * Keeps standard input open, after every request is answered, while this
+   * holds for the lines so far: the worker stays connected between prompts
+   * and sees the updates the agent sends with no prompt in flight.
+   */
+  readonly openWhile?: (lines: ReadonlyArray<Line>) => boolean
+}
+
 /**
  * Replays a conversation into the agent and collects every line it writes:
- * answers and session updates. `react` sees each line as it is written and
- * returns the next messages, or sends one after a delay with `later`;
- * standard input ends once every request is answered.
+ * answers and session updates, also those sent with no prompt in flight.
+ * `react` sees each line as it is written and returns the next messages, or
+ * sends one after a delay with `later`; standard input ends once every
+ * request is answered and `openWhile`, if given, no longer holds.
  */
 export const converse = (
   config: ConfigProvider.ConfigProvider,
   opening: ReadonlyArray<Message>,
   react: (line: Line, lines: ReadonlyArray<Line>, later: (message: Message, delayMs: number) => void) => ReadonlyArray<Message> = () => [],
+  options: ConverseOptions = {},
 ) =>
   Effect.gen(function* () {
     const queue = yield* Queue.unbounded<Option.Option<string>>()
@@ -95,7 +109,7 @@ export const converse = (
         lines.push(line)
         if (line.id !== undefined && line.method === undefined) pending -= 1
         for (const message of react(line, lines, later)) send(message)
-        if (pending === 0) Queue.unsafeOffer(queue, Option.none())
+        if (pending === 0 && options.openWhile?.(lines) !== true) Queue.unsafeOffer(queue, Option.none())
       })).pipe(Effect.withConfigProvider(config))
     for (const line of lines) {
       for (const phrase of FORBIDDEN) expect(JSON.stringify(line).toLowerCase()).not.toContain(phrase)

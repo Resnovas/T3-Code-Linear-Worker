@@ -22,7 +22,9 @@
 // ended, as T3 does. A step may ask questions or an approval; the run then
 // waits until they are answered, over MCP or, through the test, in T3
 // itself. An answer to a message question starts a new run, queued behind
-// the current run when one is going.
+// the current run when one is going, and so does a message the test sends
+// from T3 itself, as a user typing in T3 Code would. A queued run has no
+// user message until it starts, as in T3.
 
 /** A question request a step asks, as `t3_pending_request` reads it. */
 export interface FakeQuestionRequest {
@@ -41,6 +43,10 @@ export interface ScriptItem {
   readonly title?: string | null
   /** The run the item belongs to; the run being followed when absent. */
   readonly runId?: string
+  /** Who wrote a user message, such as a person who steered the run from T3 Code. */
+  readonly createdBy?: string
+  /** Where a user message was written, such as `web`. */
+  readonly creationSource?: string
 }
 
 /** One step of a run. */
@@ -65,6 +71,41 @@ export interface RunScript {
   readonly steps: ReadonlyArray<ScriptStep>
 }
 
+/** An item of a thread, as T3 projects it. */
+export interface FakeItem {
+  position: number
+  itemId: string
+  runId: string | null
+  type: string
+  status: string
+  title: string | null
+  text: string | null
+  /** Set for user and assistant messages only. */
+  messageId: string | null
+  /** Who wrote the message; null without a message. */
+  createdBy: string | null
+  /** Where the message was written; null when T3 does not say. */
+  creationSource: string | null
+}
+
+/** Where a user message came from. */
+interface Origin {
+  readonly messageId: (runId: string) => string
+  readonly createdBy: string
+  readonly creationSource: string
+}
+
+/** A message from T3 itself that starts a run, as `startForeignRun` takes it. */
+export interface ForeignMessage {
+  readonly text: string
+  /** `user` when absent. */
+  readonly createdBy?: string
+  /** `web` when absent. */
+  readonly creationSource?: string
+  /** The run's script; a run that completes with "Done." when absent. */
+  readonly script?: RunScript
+}
+
 /** A thread the fake knows. */
 export interface FakeThread {
   readonly threadId: string
@@ -73,7 +114,7 @@ export interface FakeThread {
   readonly worktreePath: string | null
   modelSelection: unknown
   readonly runtimeMode: string
-  readonly items: Array<{ position: number; itemId: string; runId: string | null; type: string; status: string; title: string | null; text: string | null }>
+  readonly items: Array<FakeItem>
   latestRunId: string | null
   runStatus: string
   /** When the thread was made, as an ISO time. */
@@ -131,6 +172,14 @@ export interface FakeThreadsOptions {
   readonly expireUploads?: number
   /** The address T3 gives each thread it launches; none when absent. */
   readonly linkFor?: (threadId: string) => string
+  /** Queue a message sent while a run is going behind that run, as T3 does; when absent, the message starts its run at once, and a script's `queued` status stands in. */
+  readonly queueSends?: boolean
+  /**
+   * Looks at each tool call before the fake answers it: a T3 error code to
+   * refuse it with, a promise to wait on first, or undefined to answer it as
+   * usual. Lets a test refuse or hold one particular call.
+   */
+  readonly intercept?: (name: string, args: Record<string, unknown>) => string | Promise<void> | undefined
 }
 
 /** A tool call the fake received. */
@@ -156,6 +205,8 @@ export interface FakeThreads {
   readonly answerInT3: (threadId: string, requestId: string) => void
   /** Gives the approval the thread waits for, in T3 itself. */
   readonly approve: (threadId: string) => void
+  /** Sends a message in T3 itself, as a user typing in T3 Code would, and gives the id of the run it starts, now or once the current run ends. */
+  readonly startForeignRun: (threadId: string, message: ForeignMessage) => string
 }
 
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back'])
@@ -166,10 +217,42 @@ const toolError = (code: string, message: string) => ({
   content: [{ type: 'text', text: JSON.stringify({ _tag: 'OrchestratorMcpFailure', code, message }) }],
 })
 
+/** Bad parameters, which T3 answers with a JSON-RPC error rather than a tool failure; the fake T3 server sends it as one. */
+export interface RpcRefusal {
+  readonly rpcError: { readonly code: number; readonly message: string }
+}
+
+/**
+ * Refuses arguments the tool's schema does not name, as T3 does.
+ *
+ * @param name - The tool.
+ * @param args - Its arguments.
+ * @param allowed - The parameters the tool's schema declares.
+ * @returns The refusal, or undefined when every argument is declared.
+ */
+const unknownArguments = (name: string, args: Record<string, unknown>, allowed: ReadonlyArray<string>): RpcRefusal | undefined => {
+  const unknown = Object.keys(args).filter((key) => !allowed.includes(key))
+  return unknown.length === 0 ? undefined : { rpcError: { code: -32602, message: "Invalid parameters for tool '" + name + "': Unknown arguments " + unknown.join(', ') } }
+}
+
 /** A tool success with its structured answer. */
 const toolResult = (value: unknown) => ({ structuredContent: value, content: [{ type: 'text', text: JSON.stringify(value) }] })
 
 const DEFAULT_RUN: RunScript = { steps: [{ items: [{ itemId: 'item-done', type: 'assistant_message', status: 'completed', text: 'Done.' }], status: 'completed' }] }
+
+/** A message sent over MCP, as `t3_thread_send` records it. */
+const SENT: Origin = { messageId: (runId) => 'msg-' + runId, createdBy: 'agent', creationSource: 'mcp' }
+
+/** The message T3 makes of an answer to a message question. */
+const answerOrigin = (requestId: string): Origin => ({ messageId: () => 'async-answer:' + requestId, createdBy: 'user', creationSource: 'server' })
+
+/** A run waiting for the thread's current run to end. */
+interface Queued {
+  readonly text: string
+  readonly origin: Origin
+  /** The run's id and script, when known before it starts; the next sent message's when absent. */
+  readonly fixed?: { readonly runId: string; readonly script: RunScript }
+}
 
 /** Makes the thread state and handler. */
 export const makeFakeThreads = (options: FakeThreadsOptions): FakeThreads => {
@@ -182,17 +265,19 @@ export const makeFakeThreads = (options: FakeThreadsOptions): FakeThreads => {
   /** The new id of each run that went on under another id. */
   const renamed = new Map<string, string>()
   /** The messages of each thread waiting for its current run to end. */
-  const queued = new Map<string, Array<string>>()
+  const queued = new Map<string, Array<Queued>>()
   const pending = new Map<string, Array<FakePending>>()
   const approvals = new Map<string, number>()
   const attachments = new Map<string, FakeAttachment>()
   let launched = 0
   let sends = 0
+  let steers = 0
+  let foreignRuns = 0
   let uploads = 0
   for (const thread of options.threads ?? []) {
     const items: FakeThread['items'] = []
     for (let index = 0; index < (thread.itemCount ?? 0); index += 1) {
-      items.push({ position: index, itemId: thread.threadId + '-old-' + String(index), runId: 'run-old', type: 'assistant_message', status: 'completed', title: null, text: 'Earlier.' })
+      items.push({ position: index, itemId: thread.threadId + '-old-' + String(index), runId: 'run-old', type: 'assistant_message', status: 'completed', title: null, text: 'Earlier.', messageId: 'msg-old-' + String(index), createdBy: null, creationSource: 'provider' })
     }
     threads.set(thread.threadId, { ...thread, items, latestRunId: thread.latestRunId ?? null, runStatus: 'idle', createdAt: thread.createdAt ?? '2020-01-01T00:00:00.000Z' })
   }
@@ -213,14 +298,25 @@ export const makeFakeThreads = (options: FakeThreadsOptions): FakeThreads => {
     ...(thread.link === undefined ? {} : { link: thread.link }),
   })
 
-  /** Starts the next scripted run on a thread, as a sent message does. */
-  const startRun = (thread: FakeThread, text: string) => {
-    const script = options.runs?.[sends] ?? DEFAULT_RUN
-    sends += 1
-    const runId = 'run-synthetic-' + String(sends)
+  /** Starts a run on a thread: the next scripted one, as a sent message does, or a message's from T3 itself. */
+  const startRun = (thread: FakeThread, text: string, origin: Origin, fixed?: Queued['fixed']) => {
+    const script = fixed?.script ?? options.runs?.[sends] ?? DEFAULT_RUN
+    if (fixed === undefined) sends += 1
+    const runId = fixed?.runId ?? 'run-synthetic-' + String(sends)
     const previous = progress.get(thread.threadId)
     if (previous !== undefined) finished.set(previous.runId, thread.runStatus)
-    thread.items.push({ position: thread.items.length, itemId: 'user-' + runId, runId, type: 'user_message', status: 'completed', title: null, text })
+    thread.items.push({
+      position: thread.items.length,
+      itemId: 'user-' + runId,
+      runId,
+      type: 'user_message',
+      status: 'completed',
+      title: null,
+      text,
+      messageId: origin.messageId(runId),
+      createdBy: origin.createdBy,
+      creationSource: origin.creationSource,
+    })
     thread.latestRunId = runId
     thread.runStatus = 'running'
     progress.set(thread.threadId, { script, step: 0, runId })
@@ -234,15 +330,18 @@ export const makeFakeThreads = (options: FakeThreadsOptions): FakeThreads => {
   /** Whether the thread's current run is still going. */
   const going = (thread: FakeThread) => !TERMINAL.has(thread.runStatus) && thread.runStatus !== 'idle'
 
+  /** Starts a run now, or once the thread's current run ends. */
+  const enqueue = (thread: FakeThread, entry: Queued) => {
+    if (going(thread)) queued.set(thread.threadId, [...(queued.get(thread.threadId) ?? []), entry])
+    else startRun(thread, entry.text, entry.origin, entry.fixed)
+  }
+
   /** Marks a request answered; an answer to a message question starts a new run, after the current one when one is going. */
   const resolve = (thread: FakeThread, request: FakePending, answers: unknown) => {
     request.status = 'resolved'
     request.answers = answers
-    if (request.capability === 'message') {
-      const text = 'async-answer:' + request.requestId
-      if (going(thread)) queued.set(thread.threadId, [...(queued.get(thread.threadId) ?? []), text])
-      else startRun(thread, text)
-    } else if (!held(thread.threadId) && thread.runStatus === 'waiting') thread.runStatus = 'running'
+    if (request.capability === 'message') enqueue(thread, { text: 'async-answer:' + request.requestId, origin: answerOrigin(request.requestId) })
+    else if (!held(thread.threadId) && thread.runStatus === 'waiting') thread.runStatus = 'running'
   }
 
   const upsert = (thread: FakeThread, runId: string, item: ScriptItem) => {
@@ -253,7 +352,44 @@ export const makeFakeThreads = (options: FakeThreadsOptions): FakeThreads => {
       existing.title = item.title ?? null
       return
     }
-    thread.items.push({ position: thread.items.length, itemId: item.itemId, runId: item.runId ?? runId, type: item.type, status: item.status, title: item.title ?? null, text: item.text ?? null })
+    const message = item.type === 'user_message' || item.type === 'assistant_message'
+    thread.items.push({
+      position: thread.items.length,
+      itemId: item.itemId,
+      runId: item.runId ?? runId,
+      type: item.type,
+      status: item.status,
+      title: item.title ?? null,
+      text: item.text ?? null,
+      messageId: message ? 'msg-' + item.itemId : null,
+      createdBy: message ? item.createdBy ?? (item.type === 'user_message' ? 'user' : null) : null,
+      creationSource: message ? item.creationSource ?? (item.type === 'user_message' ? 'web' : 'provider') : null,
+    })
+  }
+
+  /** Applies the next step of a thread's current run, and starts the next queued run once it is over. */
+  const advance = (thread: FakeThread, run: { script: RunScript; step: number; runId: string }) => {
+    const step = run.script.steps[run.step]
+    const holding = step?.awaitAnswers === true && openQuestions(thread.threadId).length > 0
+    if (!TERMINAL.has(thread.runStatus) && !held(thread.threadId) && !holding && step !== undefined) {
+      run.step += 1
+      if (step.restartAs !== undefined) {
+        renamed.set(run.runId, step.restartAs)
+        run.runId = step.restartAs
+        thread.latestRunId = step.restartAs
+      }
+      for (const item of step.items ?? []) upsert(thread, run.runId, item)
+      thread.runStatus = step.status
+      if (step.threadStatus !== undefined) thread.threadStatus = step.threadStatus
+      for (const request of step.questions ?? []) pending.set(thread.threadId, [...(pending.get(thread.threadId) ?? []), { ...request, status: 'pending' }])
+      if (step.approval === true) approvals.set(thread.threadId, (approvals.get(thread.threadId) ?? 0) + 1)
+    }
+    const runId = run.runId
+    const status = thread.runStatus
+    const over = TERMINAL.has(status)
+    const next = over ? queued.get(thread.threadId)?.shift() : undefined
+    if (next !== undefined) startRun(thread, next.text, next.origin, next.fixed)
+    return { runId, status, over }
   }
 
   const cut = (text: string | null, from: number) => {
@@ -325,10 +461,20 @@ export const makeFakeThreads = (options: FakeThreadsOptions): FakeThreads => {
       const thread = threads.get(String(args['threadId']))
       if (thread === undefined) return toolError('thread_not_found', 'Thread ' + String(args['threadId']) + ' was not found.')
       if (thread.archived === true) return toolError('thread_not_sendable', 'Thread ' + thread.threadId + ' is archived and cannot receive messages.')
-      const runId = startRun(thread, String(args['message']))
+      // Sent with mode `queue`: behind a run that is going, the message waits, and its run has no user message until it starts.
+      if (options.queueSends === true && going(thread)) {
+        const runId = 'run-synthetic-' + String(sends + 1)
+        enqueue(thread, { text: String(args['message']), origin: SENT, fixed: { runId, script: options.runs?.[sends] ?? DEFAULT_RUN } })
+        sends += 1
+        return toolResult({ threadId: thread.threadId, messageId: 'msg-' + runId, runId, status: 'queued', delivery: 'queued' })
+      }
+      const runId = startRun(thread, String(args['message']), SENT)
       return toolResult({ threadId: thread.threadId, messageId: 'msg-' + runId, runId, status: 'running', delivery: 'started' })
     },
     t3_thread_send_attachments: (args) => {
+      // Its schema declares these three and no send mode; T3 refuses any other argument.
+      const refusal = unknownArguments('t3_thread_send_attachments', args, ['threadId', 'message', 'attachments'])
+      if (refusal !== undefined) return refusal
       const thread = threads.get(String(args['threadId']))
       if (thread === undefined) return toolError('thread_not_found', 'Thread ' + String(args['threadId']) + ' was not found.')
       if (thread.archived === true) return toolError('invalid_request', 'Unarchive the target thread before sending attachments.')
@@ -343,7 +489,15 @@ export const makeFakeThreads = (options: FakeThreadsOptions): FakeThreads => {
       if (described.length === 0 || described.length > 8 || known.some((attachment) => attachment?.bytes === undefined)) {
         return toolError('invalid_request', 'Attachments must be pending uploads or already belong to the target thread.')
       }
-      const runId = startRun(thread, String(args['message'] ?? ''))
+      // T3 sends it in mode `auto`: into the run going now, when one is running, and answers with that run.
+      const active = progress.get(thread.threadId)
+      if (thread.runStatus === 'running' && active !== undefined) {
+        steers += 1
+        const messageId = 'msg-steer-' + String(steers)
+        thread.items.push({ position: thread.items.length, itemId: 'steer-' + String(steers), runId: active.runId, type: 'user_message', status: 'completed', title: null, text: String(args['message'] ?? ''), messageId, createdBy: 'agent', creationSource: 'mcp' })
+        return toolResult({ threadId: thread.threadId, messageId, runId: active.runId, status: thread.runStatus })
+      }
+      const runId = startRun(thread, String(args['message'] ?? ''), SENT)
       return toolResult({ threadId: thread.threadId, messageId: 'msg-' + runId, runId, status: 'running' })
     },
     t3_attachment_prepare_upload: (args) => {
@@ -377,31 +531,22 @@ export const makeFakeThreads = (options: FakeThreadsOptions): FakeThreads => {
       // The run asked for, followed to the id it goes on under after a restart.
       let asked = typeof args['runId'] === 'string' ? args['runId'] : run.runId
       for (let next = renamed.get(asked); next !== undefined; next = renamed.get(asked)) asked = next
+      if (asked !== run.runId && (queued.get(thread.threadId) ?? []).some((entry) => entry.fixed?.runId === asked)) {
+        // A queued run waits while the current run goes on.
+        advance(thread, run)
+        if (asked !== progress.get(thread.threadId)?.runId) {
+          await new Promise((resolve) => setTimeout(resolve, options.waitMs ?? 5))
+          return toolResult({ threadId: thread.threadId, runId: asked, status: 'queued', timedOut: true })
+        }
+        const now = progress.get(thread.threadId) ?? run
+        return toolResult({ threadId: thread.threadId, runId: now.runId, status: thread.runStatus, timedOut: false })
+      }
       if (asked !== run.runId) {
         const ended = finished.get(asked)
         if (ended === undefined) return toolError('run_not_found', 'Run ' + asked + ' was not found.')
         return toolResult({ threadId: thread.threadId, runId: asked, status: ended, timedOut: false })
       }
-      const step = run.script.steps[run.step]
-      const holding = step?.awaitAnswers === true && openQuestions(thread.threadId).length > 0
-      if (!TERMINAL.has(thread.runStatus) && !held(thread.threadId) && !holding && step !== undefined) {
-        run.step += 1
-        if (step.restartAs !== undefined) {
-          renamed.set(run.runId, step.restartAs)
-          run.runId = step.restartAs
-          thread.latestRunId = step.restartAs
-        }
-        for (const item of step.items ?? []) upsert(thread, run.runId, item)
-        thread.runStatus = step.status
-        if (step.threadStatus !== undefined) thread.threadStatus = step.threadStatus
-        for (const request of step.questions ?? []) pending.set(thread.threadId, [...(pending.get(thread.threadId) ?? []), { ...request, status: 'pending' }])
-        if (step.approval === true) approvals.set(thread.threadId, (approvals.get(thread.threadId) ?? 0) + 1)
-      }
-      const runId = run.runId
-      const status = thread.runStatus
-      const over = TERMINAL.has(status)
-      const next = over ? queued.get(thread.threadId)?.shift() : undefined
-      if (next !== undefined) startRun(thread, next)
+      const { runId, status, over } = advance(thread, run)
       if (!over) await new Promise((resolve) => setTimeout(resolve, options.waitMs ?? 5))
       return toolResult({ threadId: thread.threadId, runId, status, timedOut: !over })
     },
@@ -439,6 +584,9 @@ export const makeFakeThreads = (options: FakeThreadsOptions): FakeThreads => {
     calls.push({ name, args })
     const refusal = options.refuseTools?.[name]
     if (refusal !== undefined) return Promise.resolve(toolError(refusal, 'T3 refused the synthetic ' + name + ' call.'))
+    const intercepted = options.intercept?.(name, args)
+    if (typeof intercepted === 'string') return Promise.resolve(toolError(intercepted, 'T3 refused the synthetic ' + name + ' call.'))
+    if (intercepted !== undefined) return intercepted.then(() => (typeof handler === 'function' ? handler(args) : undefined))
     const delay = options.delays?.[name]
     if (delay === undefined) return Promise.resolve(handler(args))
     // The check is repeated inside the callback, where the earlier one no longer narrows.
@@ -468,5 +616,15 @@ export const makeFakeThreads = (options: FakeThreadsOptions): FakeThreads => {
     if (thread !== undefined && !held(threadId) && thread.runStatus === 'waiting') thread.runStatus = 'running'
   }
 
-  return { projects, threads, calls, pending, attachments, handle, receiveUpload, answerInT3, approve }
+  const startForeignRun = (threadId: string, message: ForeignMessage) => {
+    const thread = threads.get(threadId)
+    if (thread === undefined) throw new Error('No thread ' + threadId + ' to send a message to.')
+    foreignRuns += 1
+    const runId = 'run-foreign-' + String(foreignRuns)
+    const origin: Origin = { messageId: () => 'msg-' + runId, createdBy: message.createdBy ?? 'user', creationSource: message.creationSource ?? 'web' }
+    enqueue(thread, { text: message.text, origin, fixed: { runId, script: message.script ?? DEFAULT_RUN } })
+    return runId
+  }
+
+  return { projects, threads, calls, pending, attachments, handle, receiveUpload, answerInT3, approve, startForeignRun }
 }

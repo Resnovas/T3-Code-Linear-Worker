@@ -259,6 +259,19 @@ describe('advanceCursor', () => {
     expect(advanceCursor(12, items.slice(3, 4), runs)).toBe(12)
   })
 
+  it('stops before the message that starts a run nobody knows, when the runs known are given', () => {
+    const items: ReadonlyArray<TimelineItem> = [
+      { position: 5, itemId: 'a', runId: 'run-1', type: 'assistant_message', status: 'completed' },
+      { position: 6, itemId: 'o', runId: 'run-old', type: 'user_message', status: 'completed' },
+      { position: 7, itemId: 'u', runId: 'run-new', type: 'user_message', status: 'completed' },
+      { position: 8, itemId: 'b', runId: 'run-new', type: 'assistant_message', status: 'completed' },
+    ]
+    expect(advanceCursor(4, items, runs, new Set(['run-old']))).toBe(6)
+    expect(advanceCursor(4, items, runs, new Set(['run-old', 'run-new']))).toBe(8)
+    expect(advanceCursor(4, items, new Set(['run-1', 'run-new']), new Set(['run-old']))).toBe(8)
+    expect(advanceCursor(4, items, runs)).toBe(8)
+  })
+
   it('moves past a to-do list that is still open, which is read again by its id instead', () => {
     const todo: TimelineItem = { position: 5, itemId: 't', runId: 'run-1', type: 'todo_list', status: 'running' }
     expect(holdsCursor(todo)).toBe(false)

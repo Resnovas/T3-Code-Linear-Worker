@@ -304,6 +304,12 @@ const TimelineItem = Schema.Struct({
   text: Schema.optional(Schema.NullOr(Schema.String)),
   textTruncated: Schema.optional(Schema.Boolean),
   nextTextOffset: Schema.optional(Schema.NullOr(Schema.Number)),
+  // Set only on user and assistant messages: the message's id, who wrote it
+  // (user, agent or system) and where it came from (web, mobile, mcp,
+  // provider or server).
+  messageId: Schema.optional(Schema.NullOr(Schema.String)),
+  createdBy: Schema.optional(Schema.NullOr(Schema.String)),
+  creationSource: Schema.optional(Schema.NullOr(Schema.String)),
 })
 
 /**
@@ -405,7 +411,9 @@ export function readItemText(threadId: string, itemId: string, textOffset: numbe
   return decoded('t3_thread_read', { threadId, itemId, textOffset, view: 'activity', maxCharsPerItem: ITEM_CHARACTERS }, Timeline)
 }
 
-const Sent = Schema.Struct({ runId: Schema.NullOr(Schema.String) })
+// The message's id comes back too, so the relay can tell the message apart
+// when T3 puts it into a run that is already going.
+const Sent = Schema.Struct({ runId: Schema.NullOr(Schema.String), messageId: Schema.optional(Schema.String) })
 
 /**
  * Sends a message through `t3_thread_send` in queue mode: when the thread is
@@ -701,7 +709,9 @@ export function prepareUpload(upload: UploadRequest): ToolCall<typeof PreparedUp
 
 /**
  * Sends a message with uploaded attachments through
- * `t3_thread_send_attachments`. T3 refuses it for an archived thread.
+ * `t3_thread_send_attachments`. T3 refuses it for an archived thread. The
+ * tool takes no send mode: T3 puts the message into the run going at the
+ * time, if any, and answers with that run's id.
  *
  * @example
  * ```ts
@@ -713,7 +723,7 @@ export function prepareUpload(upload: UploadRequest): ToolCall<typeof PreparedUp
  * @param threadId - The T3 thread to send to.
  * @param message - The text sent with the attachments; left out when empty.
  * @param attachments - The uploaded attachments, one to eight, each described as it was prepared.
- * @returns The tool call, answered with the run the message started; it is never sent twice.
+ * @returns The tool call, answered with the run the message started or joined; it is never sent twice.
  */
 export function sendAttachments(threadId: string, message: string, attachments: ReadonlyArray<UploadedAttachment>): ToolCall<typeof Sent.Type> {
   const described = attachments.map(

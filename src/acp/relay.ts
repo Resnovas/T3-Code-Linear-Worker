@@ -667,7 +667,10 @@ export function threadLink(link: string | null | undefined): string | undefined 
  * Moves the read position past the items that can no longer change. The
  * position stays before the first unfinished item of a relayed run, because
  * T3 rewrites an item in place as it grows; items of other runs, user
- * messages and open items read again by their id never hold it back.
+ * messages and open items read again by their id never hold it back. When
+ * the known runs are given, the message that starts a run none of them is,
+ * and that is not relayed, holds the position too, so that the run is found
+ * and relayed from its start later.
  *
  * @example
  * ```ts
@@ -678,13 +681,16 @@ export function threadLink(link: string | null | undefined): string | undefined 
  * @param cursor - The current position.
  * @param items - The items read after it, oldest first.
  * @param runIds - The runs being relayed.
+ * @param known - The runs known not to be new, when new runs are looked for.
  * @returns The new position.
  */
-export function advanceCursor(cursor: number, items: ReadonlyArray<TimelineItem>, runIds: ReadonlySet<string>): number {
+export function advanceCursor(cursor: number, items: ReadonlyArray<TimelineItem>, runIds: ReadonlySet<string>, known?: ReadonlySet<string>): number {
   let position = cursor
   for (const item of items) {
-    const relayed = item.runId !== undefined && item.runId !== null && runIds.has(item.runId)
+    const runId = item.runId ?? null
+    const relayed = runId !== null && runIds.has(runId)
     if (relayed && holdsCursor(item)) return position
+    if (known !== undefined && runId !== null && !relayed && !known.has(runId) && item.type === 'user_message') return position
     position = Math.max(position, item.position)
   }
   return position
