@@ -15,10 +15,21 @@
  */
 
 import { describe, expect, it } from '@effect/vitest'
-import { ConfigProvider, Effect, Option } from 'effect'
+import { ConfigProvider, Duration, Effect, Option } from 'effect'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { homeDirectory, homeDirectoryFor, instructionsMode, modelsMode, runtimeMode, searchPath, t3BinaryOverride, t3HomeDirectory } from '../../src/environment.js'
+import {
+  homeDirectory,
+  homeDirectoryFor,
+  instructionsMode,
+  modelsMode,
+  reconnectLimit,
+  runtimeMode,
+  searchPath,
+  stateDirectory,
+  t3BinaryOverride,
+  t3HomeDirectory,
+} from '../../src/environment.js'
 
 const withVariables = (entries: ReadonlyArray<readonly [string, string]>) => Effect.withConfigProvider(ConfigProvider.fromMap(new Map(entries)))
 
@@ -76,5 +87,21 @@ describe('environment', () => {
       expect(yield* instructionsMode.pipe(withVariables([]))).toBe('forward')
       expect(yield* instructionsMode.pipe(withVariables([['T3_LINEAR_INSTRUCTIONS', ' NONE ']]))).toBe('none')
       expect(yield* instructionsMode.pipe(withVariables([['T3_LINEAR_INSTRUCTIONS', 'forward']]))).toBe('forward')
+    }))
+})
+
+describe('reconnect and state settings', () => {
+  it.effect('waits 60 seconds for T3 unless a positive number of seconds is set', () =>
+    Effect.gen(function* () {
+      expect(Duration.toSeconds(yield* reconnectLimit.pipe(withVariables([])))).toBe(60)
+      expect(Duration.toSeconds(yield* reconnectLimit.pipe(withVariables([['T3_LINEAR_RECONNECT_SECONDS', ' 2.5 ']])))).toBe(2.5)
+      expect(Duration.toSeconds(yield* reconnectLimit.pipe(withVariables([['T3_LINEAR_RECONNECT_SECONDS', '0']])))).toBe(60)
+      expect(Duration.toSeconds(yield* reconnectLimit.pipe(withVariables([['T3_LINEAR_RECONNECT_SECONDS', 'soon']])))).toBe(60)
+    }))
+
+  it.effect('keeps its state in the configured folder, else in the home folder', () =>
+    Effect.gen(function* () {
+      expect(yield* stateDirectory.pipe(withVariables([['T3_LINEAR_STATE_HOME', '/synthetic/state']]))).toBe('/synthetic/state')
+      expect(yield* stateDirectory.pipe(withVariables([['HOME', '/synthetic/home'], ['USERPROFILE', '/synthetic/home']]))).toBe(join('/synthetic/home', '.t3-linear-worker'))
     }))
 })

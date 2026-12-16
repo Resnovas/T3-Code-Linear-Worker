@@ -15,116 +15,39 @@
  */
 
 import { describe, expect, it } from '@effect/vitest'
-import { ConfigProvider, Effect, Fiber, Option, Queue, Stream } from 'effect'
+import { Effect, Fiber, Option, Queue, Stream } from 'effect'
 import { runAgent } from '../../../src/acp/agent.js'
 import { INSTRUCTIONS_NOTE, PLACEHOLDER_TITLE, sessionIdFor } from '../../../src/acp/prompt.js'
-import { type FakeT3, makeFakeT3 } from '../../support/fake-t3.js'
-import type { FakeThreadsOptions, RunScript } from '../../support/fake-threads.js'
-import { makeRepository, type TempRepository } from '../../support/git.js'
+import {
+  answer,
+  callsTo,
+  cancel,
+  close,
+  converse,
+  fakeWithProject,
+  initialize,
+  type Line,
+  type Message,
+  opened,
+  optionValues,
+  prompt,
+  resume,
+  sessionNew,
+  setOption,
+  updates,
+  withVariables,
+} from '../../support/conversation.js'
+import { makeFakeT3 } from '../../support/fake-t3.js'
+import type { RunScript } from '../../support/fake-threads.js'
+import { makeRepository } from '../../support/git.js'
 import { platform } from '../../support/platform.js'
 
 // Real Linear sessions against the fake T3: opening a thread for a folder,
 // prompts relayed as session updates, cancel, resume and close. The worker's
 // messages copy the shapes it sends; every value is synthetic.
 
-/** Phrases the Linear worker reads as "signed out" or "session not found"; only the -32002 answer may carry the second. */
-const FORBIDDEN = ['unknown session', 'authentication required', 'unauthenticated', 'not logged in']
-
-interface Line {
-  readonly id?: number | string
-  readonly method?: string
-  readonly params?: { readonly sessionId: string; readonly update: Record<string, unknown> }
-  readonly result?: Record<string, unknown>
-  readonly error?: { readonly code: number; readonly message: string }
-}
-
-type Message = Record<string, unknown>
-
-const WORKER_CAPABILITIES = { subagents: {}, session: { cursors: {} }, elicitation: { form: {} } }
-const WORKBENCH = [{ type: 'http', name: 'linear_workbench', url: 'http://127.0.0.1:9/mcp', headers: [] }]
-
-const initialize = (id: number) => ({ jsonrpc: '2.0', id, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: WORKER_CAPABILITIES } })
-const sessionNew = (id: number, cwd: string) => ({ jsonrpc: '2.0', id, method: 'session/new', params: { cwd, mcpServers: WORKBENCH } })
-const resume = (id: number, sessionId: string, cwd: string) => ({ jsonrpc: '2.0', id, method: 'session/resume', params: { sessionId, cwd, mcpServers: WORKBENCH } })
-const prompt = (id: number, sessionId: string, texts: ReadonlyArray<string>) => ({
-  jsonrpc: '2.0',
-  id,
-  method: 'session/prompt',
-  params: { sessionId, prompt: texts.map((text) => ({ type: 'text', text })) },
-})
-const cancel = (sessionId: string) => ({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } })
-const close = (id: number, sessionId: string) => ({ jsonrpc: '2.0', id, method: 'session/close', params: { sessionId } })
-const setOption = (id: number, sessionId: string, configId: string, value: string) => ({ jsonrpc: '2.0', id, method: 'session/set_config_option', params: { sessionId, configId, value } })
-
 const INSTRUCTIONS = 'Follow the house rules.\n\n'
 const FIRST_INPUT = '/example-skill /second-skill\n\nContext: https://linear.example/issue/EX-1\n\nPlease fix the login bug.\nIt fails on Mondays.'
-
-/** Adds environment variables in front of the fake's own. */
-const withVariables = (fake: FakeT3, variables: Readonly<Record<string, string>>) =>
-  ConfigProvider.orElse(ConfigProvider.fromMap(new Map(Object.entries(variables))), () => fake.config)
-
-/**
- * Replays a conversation into the agent and collects every line it writes:
- * answers and session updates. `react` sees each line as it is written and
- * returns the next messages, or sends one after a delay with `later`;
- * standard input ends once every request is answered.
- */
-const converse = (
-  config: ConfigProvider.ConfigProvider,
-  opening: ReadonlyArray<Message>,
-  react: (line: Line, lines: ReadonlyArray<Line>, later: (message: Message, delayMs: number) => void) => ReadonlyArray<Message> = () => [],
-) =>
-  Effect.gen(function* () {
-    const queue = yield* Queue.unbounded<Option.Option<string>>()
-    const lines: Array<Line> = []
-    let pending = 0
-    const send = (message: Message) => {
-      if (message['id'] !== undefined) pending += 1
-      Queue.unsafeOffer(queue, Option.some(JSON.stringify(message) + '\n'))
-    }
-    const later = (message: Message, delayMs: number) => {
-      if (message['id'] !== undefined) pending += 1
-      setTimeout(() => {
-        if (message['id'] !== undefined) pending -= 1
-        send(message)
-      }, delayMs)
-    }
-    for (const message of opening) send(message)
-    const input = Stream.fromQueue(queue).pipe(Stream.takeWhile(Option.isSome), Stream.map((line) => line.value))
-    yield* runAgent(input, (text) =>
-      Effect.sync(() => {
-        const line = JSON.parse(text) as Line
-        lines.push(line)
-        if (line.id !== undefined) pending -= 1
-        for (const message of react(line, lines, later)) send(message)
-        if (pending === 0) Queue.unsafeOffer(queue, Option.none())
-      })).pipe(Effect.withConfigProvider(config))
-    for (const line of lines) {
-      for (const phrase of FORBIDDEN) expect(JSON.stringify(line).toLowerCase()).not.toContain(phrase)
-      if (line.error !== undefined && line.error.code !== -32002) expect(line.error.message.toLowerCase()).not.toMatch(/session.*not found/)
-    }
-    return lines
-  })
-
-const answer = (lines: ReadonlyArray<Line>, id: number) => lines.find((line) => line.id === id)
-const updates = (lines: ReadonlyArray<Line>) => lines.filter((line) => line.method === 'session/update').map((line) => line.params?.update)
-const callsTo = (fake: FakeT3, name: string) => fake.t3.calls.filter((call) => call.name === name).map((call) => call.args)
-const optionValues = (line: Line | undefined) =>
-  Object.fromEntries(((line?.result?.['configOptions'] ?? []) as ReadonlyArray<{ id: string; currentValue: string }>).map((option) => [option.id, option.currentValue]))
-const opened = (line: Line) => line.id === 2 ? String(line.result?.['sessionId']) : undefined
-
-/** A fake T3 whose project list holds the repository's main checkout. */
-const fakeWithProject = (repository: TempRepository, threads: Omit<FakeThreadsOptions, 'projects'> = {}) =>
-  makeFakeT3({
-    threads: {
-      projects: [
-        { id: 'project-archived', title: 'Old demo', workspaceRoot: repository.main, archivedAt: '2030-01-01T00:00:00.000Z' },
-        { id: 'project-gone', title: 'Gone', workspaceRoot: repository.main + '-missing' },
-        { id: 'project-demo', title: 'Demo', workspaceRoot: repository.main },
-      ],
-      ...threads,
-    },
-  })
 
 /** A run that streams text, a thought, a command, a file change, a plan and an MCP tool. */
 const streamingRun: RunScript = {
@@ -558,7 +481,10 @@ describe('real Linear sessions', () => {
       const lines = yield* converse(fake.config, [initialize(1), sessionNew(2, repository.main)], (line) =>
         line.id === 2 ? [prompt(3, sessionId, ['Test it.'])] : [])
       const reads = callsTo(fake, 't3_thread_read')
-      expect(reads.filter((read) => read['itemId'] === 'c1')).toStrictEqual([])
+      // The running command is read again by its id, never past its first page.
+      const commandReads = reads.filter((read) => read['itemId'] === 'c1')
+      expect(commandReads.length).toBeGreaterThan(0)
+      expect(commandReads.every((read) => read['textOffset'] === 0)).toBe(true)
       expect(reads.filter((read) => read['itemId'] === 'a1').map((read) => read['textOffset'])).toStrictEqual([30, 60])
       expect(Math.max(...reads.map((read) => typeof read['afterPosition'] === 'number' ? read['afterPosition'] : -1))).toBe(4)
       expect(updates(lines).filter((update) => update?.['sessionUpdate'] === 'plan').map((update) => update?.['entries'])).toStrictEqual([

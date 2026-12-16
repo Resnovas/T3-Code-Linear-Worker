@@ -17,7 +17,7 @@
 import { ConfigProvider, Effect, type Scope } from 'effect'
 import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -118,10 +118,21 @@ export interface FakeT3Options {
   readonly notCheckouts?: ReadonlyArray<string>
   /** The projects, threads and run scripts behind the project and thread tools. */
   readonly threads?: FakeThreadsOptions
+  /** Carry out a tool call, then break the connection instead of answering, when this says so. */
+  readonly dropAnswer?: (name: string, args: Record<string, unknown>) => boolean
+  /** Break the connection of the first this many attachment uploads, storing nothing, and restart on another port. */
+  readonly restartOnUpload?: number
+}
+
+/** How the fake starts again. */
+export interface RestartOptions {
+  /** Leave another program on the old port, which records what it is sent and answers nothing. */
+  readonly squatOldPort?: boolean
 }
 
 export interface FakeT3 {
-  readonly origin: string
+  /** Where the fake answers now; a restart moves it to another port. */
+  origin: string
   /** The T3 home folder (T3CODE_HOME). */
   readonly t3Home: string
   /** A home folder for the user (HOME and USERPROFILE), empty unless a test writes to it. */
@@ -146,6 +157,18 @@ export interface FakeT3 {
   readonly config: ConfigProvider.ConfigProvider
   /** The projects, threads and tool calls behind the project and thread tools. */
   readonly t3: FakeThreads
+  /**
+   * Stops the server and starts it again on another port, rewriting the
+   * runtime file. Tokens and threads survive, as T3 keeps them on disc; MCP
+   * conversations do not, as T3 keeps them in memory.
+   */
+  readonly restart: (options?: RestartOptions) => Promise<void>
+  /** Forgets every MCP conversation without breaking a connection, as T3 restarting on the same port does. */
+  readonly forgetConversations: () => void
+  /** What the program on the old port was sent after a restart that left one there. */
+  readonly squatted: Array<RecordedRequest>
+  /** Stops the server for good and removes the runtime file, as a clean T3 shutdown does. */
+  readonly stop: () => Promise<void>
 }
 
 const t3Script = (exitCode: number, output: string | undefined) => `const args = process.argv.slice(2).join(' ')
@@ -155,12 +178,22 @@ const output = ${JSON.stringify(output ?? null)}
 process.stdout.write((output ?? JSON.stringify({ id: 'pairing-1', credential: '${PAIRING_CODE}', scopes: ['full-access'], expiresAt: '2030-01-01T00:00:00.000Z' })) + '\\n')
 `
 
-const readBody = (request: import('node:http').IncomingMessage): Promise<string> =>
+const readBody = (request: IncomingMessage): Promise<Buffer> =>
   new Promise((resolve) => {
-    let body = ''
-    request.setEncoding('utf8')
-    request.on('data', (chunk: string) => (body += chunk))
-    request.on('end', () => resolve(body))
+    const chunks: Array<Buffer> = []
+    request.on('data', (chunk: Buffer) => chunks.push(chunk))
+    request.on('end', () => resolve(Buffer.concat(chunks)))
+  })
+
+/** Starts a server on a loopback port, a free one unless given, and gives its port. */
+const listen = (server: Server, port = 0): Promise<number> =>
+  new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve((server.address() as AddressInfo).port)))
+
+/** Stops a server, dropping open connections. */
+const shut = (server: Server): Promise<void> =>
+  new Promise((resolve) => {
+    server.closeAllConnections()
+    server.close(() => resolve())
   })
 
 /** Where the fixtures' made-up project folders start. */
@@ -213,10 +246,16 @@ export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, n
       const issuedTokens: Array<string> = []
       const challenges = new Map<string, string>()
       let mcpSession = 0
+      /** The MCP conversations this run of the server knows. */
+      const mcpSessions = new Set<string>()
+      const squatted: Array<RecordedRequest> = []
+      let uploadRestarts = options.restartOnUpload ?? 0
+      let restartLater: () => void = () => undefined
       const t3 = makeFakeThreads(options.threads ?? {})
 
-      const server: Server = createServer(async (request, response) => {
-        const body = await readBody(request)
+      const listener: RequestListener = async (request: IncomingMessage, response: ServerResponse) => {
+        const raw = await readBody(request)
+        const body = raw.toString('utf8')
         const path = request.url ?? '/'
         requests.push({ method: request.method ?? 'GET', path, headers: request.headers, body, at: Date.now() })
         const json = (status: number, value: unknown, headers: Record<string, string> = {}) => {
@@ -229,6 +268,15 @@ export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, n
         if (step !== undefined && options.hang?.includes(step as OAuthStep) === true) return
         if (step !== undefined && options.malformed === step) return json(200, { unexpected: true })
 
+        if (path.startsWith('/api/attachments/upload/') && request.method === 'POST') {
+          if (uploadRestarts > 0) {
+            uploadRestarts -= 1
+            request.socket.destroy()
+            return restartLater()
+          }
+          response.writeHead(t3.receiveUpload(path.slice('/api/attachments/upload/'.length), raw))
+          return response.end()
+        }
         if (path === '/oauth/mcp/register') {
           const status = refused('register')
           if (status !== undefined) return json(status, { error: 'refused' })
@@ -264,6 +312,10 @@ export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, n
         if (path === '/mcp') {
           const token = (request.headers.authorization ?? '').replace(/^Bearer /, '')
           if (!liveTokens.has(token)) return json(401, { error: 'invalid_token' })
+          const conversation = request.headers['mcp-session-id']
+          if (typeof conversation === 'string' && !mcpSessions.has(conversation)) {
+            return json(404, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unknown or expired MCP-Session-Id; send initialize without an MCP-Session-Id header to start a new session' } })
+          }
           if (options.mcpDelayMs !== undefined) await new Promise((resolve) => setTimeout(resolve, options.mcpDelayMs))
           const message = JSON.parse(body)
           if (message.id === undefined) {
@@ -274,8 +326,10 @@ export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, n
           const threadAnswer = message.method === 'tools/call' ? t3.handle(message.params.name, message.params.arguments ?? {}) : undefined
           if (threadAnswer !== undefined) {
             result = await threadAnswer
+            if (options.dropAnswer?.(message.params.name, message.params.arguments ?? {}) === true) return request.socket.destroy()
           } else if (message.method === 'initialize') {
             mcpSession += 1
+            mcpSessions.add(`mcp-session-${mcpSession}`)
             response.setHeader('mcp-session-id', `mcp-session-${mcpSession}`)
             result = { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fake-t3', version: '0' } }
           } else if (message.method === 'tools/call' && message.params.name === 'orchestrator_capabilities') {
@@ -306,21 +360,70 @@ export const makeFakeT3 = (options: FakeT3Options = {}): Effect.Effect<FakeT3, n
           return json(200, answer)
         }
         json(404, { error: 'not found' })
-      })
-      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-      const { port } = server.address() as AddressInfo
-      const origin = `http://127.0.0.1:${port}`
-      writeFileSync(
-        join(t3Home, 'userdata', 'server-runtime.json'),
-        JSON.stringify({ version: 1, pid: process.pid, port, host: '127.0.0.1', origin, startedAt: '2030-01-01T00:00:00.000Z' }),
-      )
-      return { origin, t3Home, home, projects, projectFolder, binary, requests, liveTokens, issuedTokens, config: homesConfig(t3Home, home), t3, server, root }
+      }
+      const runtimeFile = join(t3Home, 'userdata', 'server-runtime.json')
+      const start = () => {
+        const server = createServer(listener)
+        return listen(server).then((port) => {
+          const origin = `http://127.0.0.1:${port}`
+          writeFileSync(runtimeFile, JSON.stringify({ version: 1, pid: process.pid, port, host: '127.0.0.1', origin, startedAt: new Date().toISOString() }))
+          return { server, origin }
+        })
+      }
+      let running: Server | undefined
+      let squatter: Server | undefined
+      const first = await start()
+      running = first.server
+      const fake = {
+        origin: first.origin,
+        t3Home,
+        home,
+        projects,
+        projectFolder,
+        binary,
+        requests,
+        liveTokens,
+        issuedTokens,
+        config: homesConfig(t3Home, home),
+        t3,
+        root,
+        squatted,
+        forgetConversations: () => mcpSessions.clear(),
+        restart: (restart: RestartOptions = {}) => {
+          const oldPort = Number(new URL(fake.origin).port)
+          const squat = (): Promise<unknown> => {
+            if (restart.squatOldPort !== true) return Promise.resolve()
+            squatter = createServer((request, response) => {
+              void readBody(request).then((raw) => {
+                squatted.push({ method: request.method ?? 'GET', path: request.url ?? '/', headers: request.headers, body: raw.toString('utf8'), at: Date.now() })
+                response.destroy()
+              })
+            })
+            return listen(squatter, oldPort)
+          }
+          return (running === undefined ? Promise.resolve() : shut(running))
+            .then(() => {
+              mcpSessions.clear()
+              return squat()
+            })
+            .then(start)
+            .then((next) => {
+              running = next.server
+              fake.origin = next.origin
+            })
+        },
+        stop: () => {
+          rmSync(runtimeFile, { force: true })
+          const servers = [running, squatter].filter((server): server is Server => server !== undefined)
+          running = undefined
+          squatter = undefined
+          return Promise.all(servers.map(shut)).then(() => undefined)
+        },
+      }
+      restartLater = () => void fake.restart()
+      return fake
     }),
-    ({ server, root }) =>
-      Effect.promise(() => new Promise<void>((resolve) => {
-        server.closeAllConnections()
-        server.close(() => resolve())
-      })).pipe(Effect.andThen(Effect.sync(() => rmSync(root, { recursive: true, force: true })))),
+    (fake) => Effect.promise(() => fake.stop()).pipe(Effect.andThen(Effect.sync(() => rmSync(fake.root, { recursive: true, force: true })))),
   )
 
 /** Makes an empty T3 home and user home with no running server. */

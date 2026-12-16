@@ -15,7 +15,7 @@
  */
 
 import { describe, expect, it } from '@effect/vitest'
-import { classifySessionNew } from '../../../src/acp/classify.js'
+import { classifySessionNew, takesForms } from '../../../src/acp/classify.js'
 
 const workbench = { cwd: '/synthetic', mcpServers: [{ type: 'http', name: 'linear_workbench', url: 'http://127.0.0.1:1/mcp', headers: [] }] }
 
@@ -35,5 +35,15 @@ describe('classifySessionNew', () => {
     expect(classifySessionNew({ fs: { readTextFile: false } }, { cwd: '/synthetic', mcpServers: [] })).toBe('model-discovery')
     expect(classifySessionNew({ terminal: false }, { mcpServers: [{ name: 'other' }, 'odd'] })).toBe('model-discovery')
     expect(classifySessionNew({ terminal: false }, null)).toBe('model-discovery')
+  })
+})
+
+describe('takesForms', () => {
+  it('is true only when the worker advertised form elicitation', () => {
+    expect(takesForms({ elicitation: { form: {} } })).toBe(true)
+    expect(takesForms({ elicitation: {} })).toBe(false)
+    expect(takesForms({ elicitation: { form: true } })).toBe(false)
+    expect(takesForms({})).toBe(false)
+    expect(takesForms(undefined)).toBe(false)
   })
 })

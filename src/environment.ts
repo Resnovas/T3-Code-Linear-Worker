@@ -14,7 +14,7 @@
  * DELETING THIS NOTICE AUTOMATICALLY VOIDS YOUR LICENSE.
  */
 
-import { Config, Effect, Option } from 'effect'
+import { Config, Duration, Effect, Option } from 'effect'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { SessionFailed } from './errors.js'
@@ -254,3 +254,59 @@ export const instructionsMode: Effect.Effect<'forward' | 'none'> = Effect.map(op
 function toInstructionsMode(value: Option.Option<string>): 'forward' | 'none' {
   return Option.isSome(value) && value.value.trim().toLowerCase() === 'none' ? 'none' : 'forward'
 }
+
+/** How long a session keeps trying to reach T3 Code again when no limit is set. */
+const DEFAULT_RECONNECT_SECONDS = 60
+
+/**
+ * How long a session keeps trying to sign in to T3 Code again after T3 stops
+ * answering or refuses the token, from `T3_LINEAR_RECONNECT_SECONDS`: a
+ * positive number of seconds, fractions allowed, 60 when unset or not a
+ * positive number.
+ *
+ * @example
+ * ```ts
+ * import { Duration, Effect } from 'effect'
+ * import { reconnectLimit } from './environment.js'
+ *
+ * Duration.toSeconds(Effect.runSync(reconnectLimit)) // => 60
+ * ```
+ */
+export const reconnectLimit: Effect.Effect<Duration.Duration> = Effect.map(optionalVariable('T3_LINEAR_RECONNECT_SECONDS'), toReconnectLimit)
+
+/**
+ * Maps the raw variable to a time limit.
+ *
+ * @param value - The variable's value, when set.
+ * @returns The limit; the default for a value that is not a positive number.
+ */
+function toReconnectLimit(value: Option.Option<string>): Duration.Duration {
+  const seconds = Option.isSome(value) ? Number(value.value.trim()) : Number.NaN
+  return Duration.seconds(Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_RECONNECT_SECONDS)
+}
+
+/**
+ * The folder where this program keeps its own small state, such as which T3
+ * thread replaced the thread of a resumed session: `T3_LINEAR_STATE_HOME`
+ * when set, else `.t3-linear-worker` in the user's home folder. It is never a
+ * T3 Code or Linear folder.
+ *
+ * @example
+ * ```ts
+ * import { Effect } from 'effect'
+ * import { stateDirectory } from './environment.js'
+ *
+ * const folder = Effect.runSync(stateDirectory)
+ * ```
+ */
+export const stateDirectory: Effect.Effect<string> = Effect.gen(
+  /**
+   * Prefers the override, then falls back to the home folder.
+   *
+   * @returns The state folder.
+   */
+  function* () {
+    const configured = yield* optionalVariable('T3_LINEAR_STATE_HOME')
+    return Option.isSome(configured) ? configured.value : join(yield* homeDirectory, '.t3-linear-worker')
+  },
+)

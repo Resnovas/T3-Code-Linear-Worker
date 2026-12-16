@@ -16,7 +16,7 @@
 
 import { describe, expect, it } from '@effect/vitest'
 import { Option } from 'effect'
-import { encodeError, encodeNotification, encodeResult, ErrorCode, parseLine } from '../../../src/acp/framing.js'
+import { encodeError, encodeNotification, encodeRequest, encodeResult, ErrorCode, parseLine } from '../../../src/acp/framing.js'
 
 describe('parseLine', () => {
   it('reads a request and strips a trailing carriage return', () => {
@@ -53,5 +53,26 @@ describe('encodeNotification', () => {
   it('writes one line of JSON with no id', () => {
     expect(encodeNotification('session/update', { sessionId: 's1' })).toBe('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1"}}')
     expect(ErrorCode.sessionNotFound).toBe(-32002)
+  })
+})
+
+describe('answers to the agent\'s own requests', () => {
+  it('reads a result, even a null one, and an error with its code', () => {
+    expect(parseLine('{"jsonrpc":"2.0","id":"t3-linear-ask-1","result":{"action":"cancel"}}')).toStrictEqual(
+      Option.some({ _tag: 'response', id: 't3-linear-ask-1', answer: { _tag: 'result', value: { action: 'cancel' } } }),
+    )
+    expect(parseLine('{"id":2,"result":null}')).toStrictEqual(Option.some({ _tag: 'response', id: 2, answer: { _tag: 'result', value: null } }))
+    expect(parseLine('{"id":3,"error":{"code":-32602,"message":"Only forms of choice and free-text fields are supported"}}')).toStrictEqual(
+      Option.some({ _tag: 'response', id: 3, answer: { _tag: 'error', code: -32602, message: 'Only forms of choice and free-text fields are supported' } }),
+    )
+  })
+
+  it('ignores an answer without an id or with a malformed error', () => {
+    expect(parseLine('{"result":{}}')).toStrictEqual(Option.none())
+    expect(parseLine('{"id":3,"error":"no"}')).toStrictEqual(Option.none())
+  })
+
+  it('writes the agent\'s request as one line', () => {
+    expect(encodeRequest('t3-linear-ask-1', 'elicitation/create', { sessionId: 's1' })).toBe('{"jsonrpc":"2.0","id":"t3-linear-ask-1","method":"elicitation/create","params":{"sessionId":"s1"}}')
   })
 })

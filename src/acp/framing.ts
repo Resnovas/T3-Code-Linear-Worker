@@ -50,9 +50,52 @@ const RequestId = Schema.Union(Schema.Number, Schema.String)
 
 const Request = Schema.Struct({ id: RequestId, method: Schema.String, params: Schema.optional(Schema.Unknown) })
 const Notification = Schema.Struct({ method: Schema.String, params: Schema.optional(Schema.Unknown) })
+const ErrorAnswer = Schema.Struct({ id: RequestId, error: Schema.Struct({ code: Schema.Number, message: Schema.String }) })
+const ResultAnswer = Schema.Struct({ id: RequestId, result: Schema.Unknown })
 
 const decodeRequest = Schema.decodeUnknownOption(Schema.parseJson(Request))
 const decodeNotification = Schema.decodeUnknownOption(Schema.parseJson(Notification))
+const JsonObject = Schema.parseJson(Schema.Record({ key: Schema.String, value: Schema.Unknown }))
+
+const decodeObject = Schema.decodeUnknownOption(JsonObject)
+const decodeErrorAnswer = Schema.decodeUnknownOption(ErrorAnswer)
+const decodeResultAnswer = Schema.decodeUnknownOption(ResultAnswer)
+
+/**
+ * Reads the worker's answer to a request of the agent's. An object with an
+ * `error` is an error answer; one with a `result` key, even a null one, is a
+ * result. Schema alone cannot tell a missing `result` from an absent one.
+ *
+ * @param text - One line of JSON.
+ * @returns The answer with its id, or none.
+ */
+function decodeAnswer(text: string): Option.Option<{ readonly id: RequestId; readonly answer: Answer }> {
+  const object = decodeObject(text)
+  if (Option.isNone(object)) return Option.none()
+  if ('error' in object.value) {
+    return Option.map(
+      decodeErrorAnswer(object.value),
+      /**
+       * Keeps the error's code and sentence.
+       *
+       * @param decoded - The error answer.
+       * @returns The id and the answer.
+       */
+      (decoded) => ({ id: decoded.id, answer: { _tag: 'error', code: decoded.error.code, message: decoded.error.message } }),
+    )
+  }
+  if (!('result' in object.value)) return Option.none()
+  return Option.map(
+    decodeResultAnswer(object.value),
+    /**
+     * Keeps the result.
+     *
+     * @param decoded - The result answer.
+     * @returns The id and the answer.
+     */
+    (decoded) => ({ id: decoded.id, answer: { _tag: 'result', value: decoded.result } }),
+  )
+}
 
 /**
  * A JSON-RPC request id: the worker numbers its requests.
@@ -67,9 +110,24 @@ const decodeNotification = Schema.decodeUnknownOption(Schema.parseJson(Notificat
 export type RequestId = typeof RequestId.Type
 
 /**
+ * The worker's answer to a request this agent sent, such as
+ * `elicitation/create`: a result, or an error with its code.
+ *
+ * @example
+ * ```ts
+ * import type { Answer } from './framing.js'
+ *
+ * const answer: Answer = { _tag: 'result', value: { action: 'cancel' } }
+ * ```
+ */
+export type Answer =
+  | { readonly _tag: 'result'; readonly value: unknown }
+  | { readonly _tag: 'error'; readonly code: number; readonly message: string }
+
+/**
  * A message from the worker that this agent acts on: a request, which needs
- * an answer, or a notification, which does not. Answers to the agent's own
- * requests are not modelled, because this build sends none.
+ * an answer, a notification, which does not, or the answer to one of the
+ * agent's own requests.
  *
  * @example
  * ```ts
@@ -81,11 +139,12 @@ export type RequestId = typeof RequestId.Type
 export type Incoming =
   | { readonly _tag: 'request'; readonly id: RequestId; readonly method: string; readonly params: unknown }
   | { readonly _tag: 'notification'; readonly method: string; readonly params: unknown }
+  | { readonly _tag: 'response'; readonly id: RequestId; readonly answer: Answer }
 
 /**
  * Reads one line from standard input. A trailing carriage return is removed;
- * blank lines, text that is not JSON and JSON that is not a request or a
- * notification give nothing.
+ * blank lines, text that is not JSON and JSON that is not a request, a
+ * notification or an answer give nothing.
  *
  * @example
  * ```ts
@@ -108,7 +167,8 @@ export function parseLine(line: string): Option.Option<Incoming> {
   if (Option.isSome(notification)) {
     return Option.some({ _tag: 'notification', method: notification.value.method, params: notification.value.params })
   }
-  return Option.none()
+  const answer = decodeAnswer(text)
+  return Option.isSome(answer) ? Option.some({ _tag: 'response', id: answer.value.id, answer: answer.value.answer }) : Option.none()
 }
 
 /**
@@ -165,4 +225,24 @@ export function encodeError(id: RequestId, code: number, message: string): strin
  */
 export function encodeNotification(method: string, params: unknown): string {
   return JSON.stringify({ jsonrpc: '2.0', method, params })
+}
+
+/**
+ * Writes a request from the agent to the worker, such as
+ * `elicitation/create`, as one line of JSON, without the newline.
+ *
+ * @example
+ * ```ts
+ * import { encodeRequest } from './framing.js'
+ *
+ * encodeRequest('t3-linear-ask-1', 'elicitation/create', { sessionId: 's1' })
+ * // => '{"jsonrpc":"2.0","id":"t3-linear-ask-1","method":"elicitation/create","params":{"sessionId":"s1"}}'
+ * ```
+ * @param id - The id the worker's answer carries back.
+ * @param method - The JSON-RPC method name.
+ * @param params - The request parameters.
+ * @returns The JSON text.
+ */
+export function encodeRequest(id: RequestId, method: string, params: unknown): string {
+  return JSON.stringify({ jsonrpc: '2.0', id, method, params })
 }

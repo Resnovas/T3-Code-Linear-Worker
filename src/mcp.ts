@@ -49,6 +49,56 @@ export const UNREACHABLE = 'bridge_unreachable'
  */
 export const UNAUTHORISED = 'bridge_unauthorised'
 
+/**
+ * The code of a failure where the connection to T3 Code broke after the
+ * request may have reached it, so T3 may have acted on it.
+ *
+ * @example
+ * ```ts
+ * import { CONNECTION_DROPPED } from './mcp.js'
+ *
+ * CONNECTION_DROPPED // => 'bridge_connection_dropped'
+ * ```
+ */
+export const CONNECTION_DROPPED = 'bridge_connection_dropped'
+
+/**
+ * The code of a failure where T3 Code no longer knew the MCP conversation,
+ * as after a restart on the same port. T3 refuses the request before acting
+ * on it.
+ *
+ * @example
+ * ```ts
+ * import { SESSION_EXPIRED } from './mcp.js'
+ *
+ * SESSION_EXPIRED // => 'bridge_session_expired'
+ * ```
+ */
+export const SESSION_EXPIRED = 'bridge_session_expired'
+
+/** The system error codes of a connection that was never made, so nothing reached T3. */
+const NEVER_CONNECTED: ReadonlySet<string> = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'EADDRNOTAVAIL', 'EAI_AGAIN'])
+
+/**
+ * Tells a request that never reached T3 Code apart from one whose connection
+ * broke later: a refused connection gives {@link UNREACHABLE}, anything else
+ * {@link CONNECTION_DROPPED}.
+ *
+ * @example
+ * ```ts
+ * import { connectionCode } from './mcp.js'
+ *
+ * connectionCode(Object.assign(new Error('refused'), { code: 'ECONNREFUSED' })) // => 'bridge_unreachable'
+ * connectionCode(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })) // => 'bridge_connection_dropped'
+ * ```
+ * @param cause - The transport error.
+ * @returns The failure code.
+ */
+export function connectionCode(cause: unknown): string {
+  const code = typeof cause === 'object' && cause !== null && 'code' in cause ? cause.code : undefined
+  return typeof code === 'string' && NEVER_CONNECTED.has(code) ? UNREACHABLE : CONNECTION_DROPPED
+}
+
 const JsonRpcSuccess = Schema.Struct({ id: Schema.Union(Schema.Number, Schema.String), result: Schema.Unknown })
 const JsonRpcFailure = Schema.Struct({
   id: Schema.NullOr(Schema.Union(Schema.Number, Schema.String)),
@@ -195,7 +245,8 @@ function post(connection: McpConnection, body: Readonly<Record<string, unknown>>
       if (Option.isSome(sessionId)) request = HttpClientRequest.setHeader(request, 'Mcp-Session-Id', sessionId.value)
       const response = yield* client.execute(request)
       if (response.status < 200 || response.status > 299) {
-        const code = response.status === 401 ? UNAUTHORISED : undefined
+        // T3 answers 404 for a conversation id it no longer knows, and acts on nothing.
+        const code = response.status === 401 ? UNAUTHORISED : response.status === 404 && Option.isSome(sessionId) ? SESSION_EXPIRED : undefined
         return yield* new McpCallFailed({ method, message: 'T3 Code answered the MCP call ' + method + ' with status ' + String(response.status) + '.', ...(code === undefined ? {} : { code }) })
       }
       const assigned = response.headers['mcp-session-id']
@@ -205,11 +256,13 @@ function post(connection: McpConnection, body: Readonly<Record<string, unknown>>
   ).pipe(
     Effect.catchTags({
       /**
-       * Reports a server that could not be reached or whose body could not be read.
+       * Reports a server that could not be reached, or whose connection broke
+       * before it answered.
        *
+       * @param error - The transport failure.
        * @returns The failure shown to the user.
        */
-      RequestError: () => new McpCallFailed({ method, code: UNREACHABLE, message: 'T3 Code did not answer the MCP call ' + method + '.' }),
+      RequestError: (error) => new McpCallFailed({ method, code: connectionCode(error.cause), message: 'T3 Code did not answer the MCP call ' + method + '.' }),
       /**
        * Reports a body that could not be read.
        *

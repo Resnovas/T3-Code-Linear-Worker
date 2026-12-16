@@ -22,9 +22,10 @@ import type { Capabilities } from './capabilities.js'
 import type { McpCallFailed, T3BinaryNotFound, T3NotRunning, T3OriginRefused, T3Unavailable } from './errors.js'
 import { locateT3, type T3Server } from './locator.js'
 import { connectMcp, listProjects, type McpConnection, readCapabilities, type T3Project } from './mcp.js'
-import { signIn, type T3Session } from './sign-in.js'
+import { revokeToken, signIn, type T3Session } from './sign-in.js'
 import { findT3Binary } from './t3-binary.js'
 import { callT3, type ToolCall } from './threads.js'
+import { uploadBytes, type UploadOutcome } from './uploads.js'
 
 /**
  * Everything this program asks of T3 Code, as one service. The agent and
@@ -54,6 +55,10 @@ export interface T3ClientShape {
   readonly projects: (connection: McpConnection) => Effect.Effect<ReadonlyArray<T3Project>, McpCallFailed>
   /** Calls one T3 tool, such as sending a message to a thread, and decodes its answer. */
   readonly call: <A>(connection: McpConnection, call: ToolCall<A>) => Effect.Effect<A, McpCallFailed>
+  /** Sends an attachment's bytes to the upload address T3 gave for it. */
+  readonly upload: (address: string, bytes: Uint8Array) => Effect.Effect<UploadOutcome, McpCallFailed>
+  /** Revokes a token, at an origin that may differ from the one it was issued at; a failure is ignored. */
+  readonly revoke: (session: T3Session) => Effect.Effect<void>
 }
 
 /** The platform services the live T3 client is built from. */
@@ -126,6 +131,21 @@ export class T3Client extends Context.Tag('@resnovas/t3-code-linear-worker/T3Cli
          * @returns The decoded answer.
          */
         call: (connection, toolCall) => Effect.provide(callT3(connection, toolCall), platform),
+        /**
+         * Uploads an attachment.
+         *
+         * @param address - The signed upload address at T3's origin.
+         * @param bytes - The attachment's bytes.
+         * @returns Whether the bytes were stored or the address expired.
+         */
+        upload: (address, bytes) => Effect.provide(uploadBytes(address, bytes), platform),
+        /**
+         * Revokes a token.
+         *
+         * @param session - The origin to ask and the token to revoke.
+         * @returns Nothing; a failure is ignored.
+         */
+        revoke: (session) => Effect.provide(revokeToken(session), platform),
       }),
     ),
   )

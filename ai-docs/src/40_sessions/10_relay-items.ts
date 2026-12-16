@@ -19,9 +19,11 @@
  *
  * Thread every read through the same `RelayState`: it remembers what was sent
  * for each item, so a message that grew sends only its new end and a tool
- * step opens once. Before answering the prompt, close whatever is still open.
+ * step opens once. Only a streaming message or thought holds the read
+ * position; a long command lets it pass and is read again by its id. Before
+ * answering the prompt, close whatever is still open.
  */
-import { closeOpenTools, emptyRelay, relayItem, type SessionUpdate } from '../../../src/acp/relay.js'
+import { advanceCursor, closeOpenTools, emptyRelay, readAgainById, relayItem, type SessionUpdate } from '../../../src/acp/relay.js'
 import type { TimelineItem } from '../../../src/threads.js'
 
 // Two reads of the same message, as T3 rewrites it, then a command still running.
@@ -44,3 +46,18 @@ updates.push(...closeOpenTools(state, 'failed').updates)
 
 // 'Looking', ' at it now.', the command opened, then closed.
 export const sent: ReadonlyArray<SessionUpdate> = updates
+
+// In the latest read, the message is finished and the command still runs. The command does not
+// hold the read position, so the next read starts after it (2), and it is read again by its id
+// until it finishes.
+const latest = reads.slice(1)
+export const nextCursor: number = advanceCursor(0, latest, new Set(['run-1']))
+export const watched: ReadonlyArray<string> = latest.filter(readAgainById).map(
+  /**
+   * Names an item that is read again by its id.
+   *
+   * @param item - An open item of the run.
+   * @returns Its id.
+   */
+  (item) => item.itemId,
+)

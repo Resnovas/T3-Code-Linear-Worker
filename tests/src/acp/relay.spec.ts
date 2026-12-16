@@ -15,7 +15,21 @@
  */
 
 import { describe, expect, it } from '@effect/vitest'
-import { advanceCursor, closeOpenTools, emptyRelay, holdsCursor, needsWholeText, planEntries, type RelayState, relayItem, sentence, type SessionUpdate, stripStatusMarkers } from '../../../src/acp/relay.js'
+import {
+  advanceCursor,
+  closeOpenTools,
+  emptyRelay,
+  holdsCursor,
+  needsWholeText,
+  planEntries,
+  readAgainById,
+  type RelayState,
+  relayItem,
+  sentence,
+  type SessionUpdate,
+  stripStatusMarkers,
+  threadLink,
+} from '../../../src/acp/relay.js'
 import type { TimelineItem } from '../../../src/threads.js'
 
 // Synthetic activity items in the shape t3_thread_read gives them.
@@ -249,5 +263,33 @@ describe('advanceCursor', () => {
     const todo: TimelineItem = { position: 5, itemId: 't', runId: 'run-1', type: 'todo_list', status: 'running' }
     expect(holdsCursor(todo)).toBe(false)
     expect(advanceCursor(4, [todo, { position: 6, itemId: 'a', runId: 'run-1', type: 'command_execution', status: 'completed' }], runs)).toBe(6)
+  })
+})
+
+describe('long items', () => {
+  it('holds the cursor only for a streaming message or thought, and reads other open items again by id', () => {
+    const item = (type: string, status: string): TimelineItem => ({ position: 1, itemId: 'i', runId: 'run-1', type, status })
+    expect(holdsCursor(item('assistant_message', 'running'))).toBe(true)
+    expect(holdsCursor(item('reasoning', 'running'))).toBe(true)
+    expect(holdsCursor(item('command_execution', 'running'))).toBe(false)
+    expect(holdsCursor(item('assistant_message', 'completed'))).toBe(false)
+    expect(readAgainById(item('command_execution', 'running'))).toBe(true)
+    expect(readAgainById(item('todo_list', 'running'))).toBe(true)
+    expect(readAgainById(item('assistant_message', 'running'))).toBe(false)
+    expect(readAgainById(item('user_message', 'running'))).toBe(false)
+    expect(readAgainById(item('command_execution', 'completed'))).toBe(false)
+  })
+})
+
+describe('threadLink', () => {
+  it('keeps an https address, takes it out of Markdown, and drops any other', () => {
+    expect(threadLink(' https://app.t3.codes/threads/a/b ')).toBe('https://app.t3.codes/threads/a/b')
+    expect(threadLink('[Fix it](https://app.t3.codes/threads/a/b)')).toBe('https://app.t3.codes/threads/a/b')
+    expect(threadLink('<https://app.t3.codes/threads/a/b>')).toBe('https://app.t3.codes/threads/a/b')
+    expect(threadLink('[Fix it](t3-thread://v2/a/b)')).toBeUndefined()
+    expect(threadLink('<t3-thread://v2/a/b>')).toBeUndefined()
+    expect(threadLink('http://app.t3.codes/threads/a/b')).toBeUndefined()
+    expect(threadLink(null)).toBeUndefined()
+    expect(threadLink(undefined)).toBeUndefined()
   })
 })

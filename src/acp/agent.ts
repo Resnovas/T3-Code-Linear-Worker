@@ -15,17 +15,21 @@
  */
 
 import type { CommandExecutor } from '@effect/platform/CommandExecutor'
+import type { FileSystem } from '@effect/platform/FileSystem'
 import { Cause, Deferred, Duration, Effect, Either, ExecutionStrategy, Exit, Fiber, FiberSet, HashMap, Option, Queue, Ref, Schema, Scope, Stream } from 'effect'
 import { randomUUID } from 'node:crypto'
 import { applyConfigChange, buildCatalog, type Catalog, configOptions, discoveryConfigOptions, initialSelection, type Selection } from '../catalog.js'
+import { recordAlias, threadAlias } from '../aliases.js'
 import { modelsMode } from '../environment.js'
-import { InputEnded, type McpCallFailed, SessionFailed, T3NotRunning, type T3Unavailable } from '../errors.js'
-import { UNAUTHORISED, UNREACHABLE } from '../mcp.js'
+import { InputEnded, type McpCallFailed, SessionFailed, T3NotRunning, type T3Unavailable, type ThreadGone } from '../errors.js'
+import { CONNECTION_DROPPED, UNAUTHORISED, UNREACHABLE } from '../mcp.js'
+import { connectionOf, openLink, STOPPED_ANSWERING } from '../reconnect.js'
 import { GRANT_LIMIT, REVOKE_LIMIT } from '../sign-in.js'
 import { T3Client, type T3ClientShape } from '../t3-client.js'
 import { CLIENT_NAME, VERSION } from '../version.js'
-import { classifySessionNew } from './classify.js'
-import { encodeError, encodeNotification, encodeResult, ErrorCode, type Incoming, parseLine, type RequestId } from './framing.js'
+import { classifySessionNew, takesForms } from './classify.js'
+import { type Answer, encodeError, encodeNotification, encodeRequest, encodeResult, ErrorCode, type Incoming, parseLine, type RequestId } from './framing.js'
+import type { Ask } from './pending.js'
 import { sessionIdFor, threadIdFrom } from './prompt.js'
 import { messageChunk, type SessionUpdate } from './relay.js'
 import { admitPrompt, type LoadedT3, makeThreadSession, type OpenedThread, openThread, requestCancel, resumeThread, runPrompt, type StopReason, type ThreadSession } from './session.js'
@@ -48,8 +52,9 @@ const PROBE_LIMIT = Duration.seconds(15)
 const LOAD_LIMIT = Duration.subtract(Duration.subtract(PROBE_LIMIT, REVOKE_LIMIT), GRANT_LIMIT)
 
 /**
- * The services the agent needs: the T3 Code client, and the process runner
- * that asks git where a session's folder belongs.
+ * The services the agent needs: the T3 Code client, the process runner that
+ * asks git where a session's folder belongs, and the file system that keeps
+ * the sessions moved to a new thread.
  *
  * @example
  * ```ts
@@ -61,7 +66,7 @@ const LOAD_LIMIT = Duration.subtract(Duration.subtract(PROBE_LIMIT, REVOKE_LIMIT
  * const services = T3Client.layer.pipe(Layer.provide(Layer.merge(NodeContext.layer, NodeHttpClient.layer)))
  * ```
  */
-export type AgentServices = T3Client | CommandExecutor
+export type AgentServices = T3Client | CommandExecutor | FileSystem
 
 /** A session this process opened: a sign-in probe, a model discovery holding a T3 sign-in, or a real session on a T3 thread. */
 type OpenSession =
@@ -81,6 +86,12 @@ interface AgentState {
   readonly inputEnded: Deferred.Deferred<void>
   /** Writes one line to the worker; lines from a prompt and from other answers never interleave. */
   readonly write: (line: string) => Effect.Effect<void>
+  /** Held while one session signs in to T3 again, so the process signs in again once at a time. */
+  readonly reconnecting: Effect.Semaphore
+  /** The agent's own requests to the worker still waiting for an answer, by id. */
+  readonly asks: Ref.Ref<HashMap.HashMap<RequestId, Deferred.Deferred<Answer>>>
+  /** The number of the agent's last request to the worker. */
+  readonly lastAsk: Ref.Ref<number>
 }
 
 /** The answer to one request: a result or an error with its code. */
@@ -110,8 +121,8 @@ function failure(code: number, message: string): Reply {
 }
 
 /**
- * The `initialize` result: HTTP MCP servers are accepted, and sessions can be
- * closed and resumed. Image prompts and `session/load` are not advertised.
+ * The `initialize` result: HTTP MCP servers and image prompts are accepted,
+ * and sessions can be closed and resumed. `session/load` is not advertised.
  *
  * @returns The result object.
  */
@@ -120,6 +131,7 @@ function initializeResult(): unknown {
     protocolVersion: 1,
     agentCapabilities: {
       mcpCapabilities: { http: true, sse: false },
+      promptCapabilities: { image: true },
       sessionCapabilities: { close: {}, resume: {} },
     },
     agentInfo: { name: CLIENT_NAME, title: 'T3 Code', version: VERSION },
@@ -128,10 +140,12 @@ function initializeResult(): unknown {
 }
 
 const SessionRef = Schema.Struct({ sessionId: Schema.String })
+const Resume = Schema.Struct({ sessionId: Schema.String, cwd: Schema.optional(Schema.String) })
 const ConfigChange = Schema.Struct({ sessionId: Schema.String, configId: Schema.String, value: Schema.String })
 const NewSession = Schema.Struct({ cwd: Schema.String })
 const Prompt = Schema.Struct({ sessionId: Schema.String, prompt: Schema.Array(Schema.Unknown) })
 const decodeSessionRef = Schema.decodeUnknownOption(SessionRef)
+const decodeResume = Schema.decodeUnknownOption(Resume)
 const decodeConfigChange = Schema.decodeUnknownOption(ConfigChange)
 const decodeNewSession = Schema.decodeUnknownOption(NewSession)
 const decodePrompt = Schema.decodeUnknownOption(Prompt)
@@ -163,25 +177,25 @@ function answerSignInProbe(state: AgentState): Effect.Effect<Reply, never, Agent
 
 /**
  * Signs in, reads T3's models and builds the list the worker is offered. The
- * sign-in lives in the given scope, so closing that scope revokes it.
+ * sign-in lives in the given scope, so closing that scope revokes it; when T3
+ * restarts, the link signs in again in the same scope.
  *
+ * @param state - The agent state.
  * @param scope - The session's own scope.
- * @returns The MCP conversation and the model list.
+ * @returns The link to T3 and the model list.
  */
-function loadCatalog(scope: Scope.Scope): Effect.Effect<LoadedT3, T3Unavailable | McpCallFailed, AgentServices> {
+function loadCatalog(state: AgentState, scope: Scope.Scope): Effect.Effect<LoadedT3, T3Unavailable | McpCallFailed, AgentServices> {
   return Effect.gen(
     /**
      * Runs the sign-in and capability read inside the session scope.
      *
-     * @returns The MCP conversation and the model list.
+     * @returns The link and the model list.
      */
     function* () {
       const t3 = yield* T3Client
-      const server = yield* t3.locate
-      const session = yield* Scope.extend(t3.signIn(server), scope)
-      const connection = yield* t3.connect(session)
-      const capabilities = yield* t3.capabilities(connection)
-      return { connection, catalog: buildCatalog(capabilities, yield* modelsMode) }
+      const link = yield* openLink(scope, state.reconnecting)
+      const capabilities = yield* t3.capabilities(yield* connectionOf(link))
+      return { link, catalog: buildCatalog(capabilities, yield* modelsMode) }
     },
   )
 }
@@ -247,7 +261,7 @@ function answerDiscovery(state: AgentState): Effect.Effect<Reply, never, AgentSe
     function* () {
       if (yield* Deferred.isDone(state.inputEnded)) return discoveryFailure(new InputEnded({ message: DISCOVERY_STOPPED }))
       const scope = yield* Scope.fork(state.scope, ExecutionStrategy.sequential)
-      const loaded = yield* loadCatalog(scope).pipe(
+      const loaded = yield* loadCatalog(state, scope).pipe(
         Effect.timeoutFail({
           duration: LOAD_LIMIT,
           /**
@@ -276,19 +290,21 @@ function answerDiscovery(state: AgentState): Effect.Effect<Reply, never, AgentSe
 
 /**
  * Maps a failure to open or resume a session to its reply. T3 being
- * unavailable or no longer accepting the sign-in reads as signed out; a
- * missing thread on resume reads as a missing session; anything else is an
- * internal error with T3's own sentence.
+ * unavailable, no longer accepting the sign-in or no longer answering reads
+ * as signed out; a missing thread on resume, or one that cannot be carried
+ * on, reads as a missing session; anything else is an internal error with
+ * T3's own sentence.
  *
  * @param error - Why the session could not be opened.
  * @param resuming - Whether the session was being resumed.
  * @returns The error reply with its code.
  */
-function sessionFailure(error: T3Unavailable | McpCallFailed | SessionFailed | InputEnded, resuming: boolean): Reply {
+function sessionFailure(error: T3Unavailable | McpCallFailed | SessionFailed | ThreadGone | InputEnded, resuming: boolean): Reply {
   if (error._tag === 'SessionFailed' || error._tag === 'InputEnded') return failure(ErrorCode.internal, error.message)
+  if (error._tag === 'ThreadGone') return failure(ErrorCode.sessionNotFound, error.message)
   if (error._tag !== 'McpCallFailed') return failure(ErrorCode.signedOut, error.message)
   if (resuming && error.code === 'thread_not_found') return failure(ErrorCode.sessionNotFound, 'The T3 thread for this session was not found.')
-  if (error.code === UNREACHABLE || error.code === UNAUTHORISED) return failure(ErrorCode.signedOut, error.message)
+  if (error.code === UNREACHABLE || error.code === CONNECTION_DROPPED || error.code === UNAUTHORISED || error.code === STOPPED_ANSWERING) return failure(ErrorCode.signedOut, error.message)
   return failure(ErrorCode.internal, error.message)
 }
 
@@ -298,15 +314,18 @@ function sessionFailure(error: T3Unavailable | McpCallFailed | SessionFailed | I
  * id made from the thread id. The end of input stops it at once and revokes
  * the sign-in; so does any failure.
  *
+ * A resumed session whose thread was replaced keeps the id the worker knows,
+ * and the move is recorded so a later resume finds the new thread.
+ *
  * @param state - The agent state.
  * @param open - Finds or opens the thread once signed in.
- * @param resuming - Whether this resumes a session.
+ * @param resumed - The session id being resumed, if this resumes one.
  * @returns The session id with the full config options, or an error.
  */
 function answerThreadSession(
   state: AgentState,
-  open: (loaded: LoadedT3) => Effect.Effect<OpenedThread, SessionFailed | McpCallFailed, AgentServices>,
-  resuming: boolean,
+  open: (loaded: LoadedT3) => Effect.Effect<OpenedThread, SessionFailed | ThreadGone | McpCallFailed, AgentServices>,
+  resumed: string | undefined,
 ): Effect.Effect<Reply, never, AgentServices> {
   return Effect.gen(
     /**
@@ -315,6 +334,7 @@ function answerThreadSession(
      * @returns The reply.
      */
     function* () {
+      const resuming = resumed !== undefined
       if (yield* Deferred.isDone(state.inputEnded)) return sessionFailure(new InputEnded({ message: OPEN_STOPPED }), resuming)
       const scope = yield* Scope.fork(state.scope, ExecutionStrategy.sequential)
       const opened = yield* Effect.gen(
@@ -324,7 +344,7 @@ function answerThreadSession(
          * @returns The session.
          */
         function* () {
-          const loaded = yield* loadCatalog(scope).pipe(Effect.timeoutFail({
+          const loaded = yield* loadCatalog(state, scope).pipe(Effect.timeoutFail({
             duration: LOAD_LIMIT,
             /**
              * Reports T3 taking longer than the worker waits.
@@ -342,6 +362,7 @@ function answerThreadSession(
              */
             onTimeout: () => new SessionFailed({ message: 'T3 Code did not open the thread within ' + String(Duration.toSeconds(OPEN_LIMIT)) + ' seconds.' }),
           }))
+          if (resumed !== undefined && thread.notice !== undefined) yield* recordAlias(resumed, thread.threadId)
           return yield* makeThreadSession(scope, loaded, thread)
         },
       ).pipe(Effect.raceFirst(untilInputEnds(state, OPEN_STOPPED)), Effect.either)
@@ -350,7 +371,7 @@ function answerThreadSession(
         return sessionFailure(opened.left, resuming)
       }
       const session = opened.right
-      const sessionId = sessionIdFor(session.threadId)
+      const sessionId = resumed ?? sessionIdFor(session.threadId)
       const previous = HashMap.get(yield* Ref.get(state.sessions), sessionId)
       if (Option.isSome(previous) && previous.value._tag !== 'probe') yield* Scope.close(previous.value.scope, Exit.void)
       yield* Ref.update(state.sessions, HashMap.set<string, OpenSession>(sessionId, session))
@@ -360,29 +381,51 @@ function answerThreadSession(
 }
 
 /**
- * Answers `session/resume`: decodes the thread id from the session id and
- * opens that thread again. The relay of the next prompt starts at the
- * thread's current end.
+ * Answers `session/resume`: finds the thread the session id names, or the one
+ * it was moved to, and opens it again. The relay of the next prompt starts at
+ * the thread's current end. A thread archived in T3, or one that now works in
+ * another folder, is replaced by a new thread in the folder the worker gave;
+ * the session keeps its id, and its next prompt says why.
  *
  * @param state - The agent state.
  * @param params - The request parameters.
  * @returns The reply.
  */
 function answerResume(state: AgentState, params: unknown): Effect.Effect<Reply, never, AgentServices> {
-  const ref = decodeSessionRef(params)
-  if (Option.isNone(ref)) return Effect.succeed(failure(ErrorCode.invalidParams, 'The session/resume parameters are not valid.'))
-  const threadId = threadIdFrom(ref.value.sessionId)
-  if (Option.isNone(threadId)) return Effect.succeed(failure(ErrorCode.internal, 'This agent cannot read the session id ' + ref.value.sessionId + '.'))
-  return answerThreadSession(
-    state,
+  return Effect.gen(
     /**
-     * Opens the named thread.
+     * Decodes the request and opens the session's thread.
      *
-     * @param loaded - T3 signed in, with its models.
-     * @returns The opened thread.
+     * @returns The reply.
      */
-    (loaded) => resumeThread(loaded, threadId.value),
-    true,
+    function* () {
+      const ref = decodeResume(params)
+      if (Option.isNone(ref)) return failure(ErrorCode.invalidParams, 'The session/resume parameters are not valid.')
+      const { sessionId, cwd } = ref.value
+      const moved = yield* threadAlias(sessionId)
+      const threadId = Option.isSome(moved) ? moved : threadIdFrom(sessionId)
+      if (Option.isNone(threadId)) return failure(ErrorCode.internal, 'This agent cannot read the session id ' + sessionId + '.')
+      return yield* answerThreadSession(
+        state,
+        /**
+         * Opens the named thread, or a replacement for it.
+         *
+         * @param loaded - T3 signed in, with its models.
+         * @returns The opened thread.
+         */
+        (loaded) => Effect.flatMap(
+          heldThreads(state),
+          /**
+           * Opens the thread, leaving alone those other sessions hold.
+           *
+           * @param held - The threads of the sessions this process has open.
+           * @returns The opened thread.
+           */
+          (held) => resumeThread(loaded, threadId.value, cwd, held),
+        ),
+        sessionId,
+      )
+    },
   )
 }
 
@@ -447,7 +490,7 @@ function answerSessionNew(state: AgentState, params: unknown): Effect.Effect<Rep
              */
             (held) => openThread(loaded, request.value.cwd, held),
           ),
-          false,
+          undefined,
         )
       }
       if (kind === 'sign-in-probe') return yield* answerSignInProbe(state)
@@ -581,6 +624,104 @@ function findThreadSession(state: AgentState, sessionId: string): Effect.Effect<
   )
 }
 
+/** The answer to a question the worker can no longer give, because its input ended. */
+const INPUT_ENDED_ANSWER: Answer = { _tag: 'error', code: ErrorCode.internal, message: 'Linear\'s worker stopped before it answered.' }
+
+/**
+ * Sends the worker a request of the agent's own and waits for its answer.
+ * The answer arrives in the reader, which hands it over through
+ * {@link takeAnswer}; when the input has ended the request is not sent and the
+ * answer is an error. Interrupting the wait forgets the request, so a late
+ * answer is ignored.
+ *
+ * @param state - The agent state.
+ * @param method - The request method, such as `elicitation/create`.
+ * @param params - The request parameters.
+ * @returns The worker's answer.
+ */
+function askWorker(state: AgentState, method: string, params: unknown): Effect.Effect<Answer> {
+  return Effect.gen(
+    /**
+     * Records the request, sends it and waits.
+     *
+     * @returns The answer.
+     */
+    function* () {
+      if (yield* Deferred.isDone(state.inputEnded)) return INPUT_ENDED_ANSWER
+      const id: RequestId = 't3-linear-ask-' + String(yield* Ref.updateAndGet(state.lastAsk, increment))
+      const answer = yield* Deferred.make<Answer>()
+      return yield* Effect.acquireUseRelease(
+        Ref.update(state.asks, HashMap.set<RequestId, Deferred.Deferred<Answer>>(id, answer)),
+        /**
+         * Sends the request and waits for its answer.
+         *
+         * @returns The answer.
+         */
+        () => Effect.zipRight(state.write(encodeRequest(id, method, params)), Deferred.await(answer)),
+        /**
+         * Forgets the request, answered or not.
+         *
+         * @returns An effect that removes it.
+         */
+        () => Ref.update(state.asks, HashMap.remove<RequestId>(id)),
+      )
+    },
+  )
+}
+
+/**
+ * Numbers the next request of the agent's own.
+ *
+ * @param count - The number of the last request sent.
+ * @returns One more than that.
+ */
+function increment(count: number): number {
+  return count + 1
+}
+
+/**
+ * Answers every request of the agent's own still waiting with an error, once
+ * the input has ended and no answer can come.
+ *
+ * @param state - The agent state.
+ * @returns An effect that completes once every waiting request is answered.
+ */
+function failAsks(state: AgentState): Effect.Effect<void> {
+  return Effect.gen(
+    /**
+     * Completes the waiting requests.
+     *
+     * @returns Nothing.
+     */
+    function* () {
+      for (const answer of HashMap.values(yield* Ref.getAndSet(state.asks, HashMap.empty()))) yield* Deferred.succeed(answer, INPUT_ENDED_ANSWER)
+    },
+  )
+}
+
+/**
+ * Hands the worker's answer to the request waiting for it. An answer to a
+ * request no longer waiting, or never sent, is ignored.
+ *
+ * @param state - The agent state.
+ * @param id - The id of the request answered.
+ * @param answer - The worker's answer.
+ * @returns An effect that completes at once.
+ */
+function takeAnswer(state: AgentState, id: RequestId, answer: Answer): Effect.Effect<void> {
+  return Effect.gen(
+    /**
+     * Finds the waiting request and completes it.
+     *
+     * @returns Nothing.
+     */
+    function* () {
+      const waiting = HashMap.get(yield* Ref.get(state.asks), id)
+      if (Option.isSome(waiting)) yield* Deferred.succeed(waiting.value, answer)
+    },
+  )
+}
+
 /**
  * Answers one prompt in a fiber of the session's own, so that `session/cancel`,
  * `session/set_config_option` and `session/close` are handled while it runs.
@@ -604,6 +745,14 @@ function startPrompt(state: AgentState, session: ThreadSession, sessionId: strin
    */
   const emit = (update: SessionUpdate): Effect.Effect<void> => state.write(encodeNotification('session/update', { sessionId, update }))
   /**
+   * Asks the worker one question for this session.
+   *
+   * @param method - The request method, such as `elicitation/create`.
+   * @param params - The request parameters, without the session id.
+   * @returns The worker's answer.
+   */
+  const ask: Ask = (method, params) => askWorker(state, method, { ...params, sessionId })
+  /**
    * Builds the prompt's fiber, which answers exactly once.
    *
    * @param cancel - The prompt's cancel signal.
@@ -616,7 +765,16 @@ function startPrompt(state: AgentState, session: ThreadSession, sessionId: strin
      * @param restore - Makes the prompt itself interruptible.
      * @returns An effect that writes the answer.
      */
-    (restore) => restore(runPrompt(session, blocks, emit, cancel)).pipe(
+    (restore) => restore(Effect.flatMap(
+      Ref.get(state.clientCapabilities),
+      /**
+       * Runs the prompt, letting T3's questions reach a worker that takes forms.
+       *
+       * @param capabilities - The client capabilities from `initialize`.
+       * @returns The stop reason.
+       */
+      (capabilities) => runPrompt(session, blocks, emit, cancel, takesForms(capabilities) ? ask : undefined),
+    )).pipe(
       Effect.catchAllCause(
         /**
          * Answers a stopped prompt `cancelled` and an unexpected failure with one sentence.
@@ -714,6 +872,7 @@ function handleNotification(state: AgentState, method: string, params: unknown):
  * @returns An effect that completes once any answer is written, or the prompt has started.
  */
 function handleMessage(state: AgentState, message: Incoming): Effect.Effect<void, never, AgentServices> {
+  if (message._tag === 'response') return takeAnswer(state, message.id, message.answer)
   if (message._tag === 'notification') return handleNotification(state, message.method, message.params)
   if (message.method === 'session/prompt') return handlePrompt(state, message.id, message.params)
   return answer(state, message.method, message.params).pipe(
@@ -789,23 +948,30 @@ export function runAgent<E, R>(input: Stream.Stream<string, E, R>, write: (line:
          * @returns An effect that writes it.
          */
         write: (line) => writing.withPermits(1)(write(line)),
+        reconnecting: yield* Effect.makeSemaphore(1),
+        asks: yield* Ref.make(HashMap.empty<RequestId, Deferred.Deferred<Answer>>()),
+        lastAsk: yield* Ref.make(0),
       }
       const messages = yield* Queue.unbounded<Option.Option<Incoming>>()
       const reader = yield* input.pipe(
         Stream.splitLines,
         Stream.runForEach(
           /**
-           * Parses one line and queues it when it is a message.
+           * Parses one line: an answer to the agent's own request is handed
+           * over at once, so it never waits behind other messages; any other
+           * message is queued.
            *
            * @param line - One line of input.
-           * @returns An effect that completes once the line is queued.
+           * @returns An effect that completes once the line is handled or queued.
            */
           (line) => {
             const message = parseLine(line)
-            return Option.isSome(message) ? Queue.offer(messages, message) : Effect.void
+            if (Option.isNone(message)) return Effect.void
+            if (message.value._tag === 'response') return takeAnswer(state, message.value.id, message.value.answer)
+            return Queue.offer(messages, message)
           },
         ),
-        Effect.ensuring(Effect.zipRight(Deferred.succeed(state.inputEnded, undefined), Queue.offer(messages, Option.none()))),
+        Effect.ensuring(Effect.zipRight(Effect.zipRight(Deferred.succeed(state.inputEnded, undefined), failAsks(state)), Queue.offer(messages, Option.none()))),
         Effect.fork,
       )
       yield* Stream.fromQueue(messages).pipe(

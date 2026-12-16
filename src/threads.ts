@@ -45,6 +45,12 @@ export interface ToolCall<A> {
   readonly args: Readonly<Record<string, unknown>>
   /** Decodes the tool's structured answer. */
   readonly decode: (raw: unknown) => Effect.Effect<A, McpCallFailed>
+  /**
+   * Set for a call T3 must not get twice, such as sending a message: after a
+   * connection that broke mid-call it is not sent again, because T3 may
+   * already have acted on it.
+   */
+  readonly once?: boolean
 }
 
 /**
@@ -315,11 +321,16 @@ export type TimelineItem = typeof TimelineItem.Type
 const Timeline = Schema.Struct({
   thread: Schema.Struct({
     threadId: Schema.String,
+    projectId: Schema.optional(Schema.String),
     title: Schema.String,
     status: Schema.String,
     worktreePath: Schema.optional(Schema.NullOr(Schema.String)),
     itemCount: Schema.Number,
     pendingRequestCount: Schema.optional(Schema.Number),
+    latestRunId: Schema.optional(Schema.NullOr(Schema.String)),
+    activeRunId: Schema.optional(Schema.NullOr(Schema.String)),
+    archived: Schema.optional(Schema.Boolean),
+    link: Schema.optional(Schema.NullOr(Schema.String)),
   }),
   items: Schema.Array(TimelineItem),
   nextPosition: Schema.optional(Schema.NullOr(Schema.Number)),
@@ -409,10 +420,11 @@ const Sent = Schema.Struct({ runId: Schema.NullOr(Schema.String) })
  * @param threadId - The T3 thread to send to.
  * @param message - The text to send.
  * @param clientRequestId - Makes a repeated send deliver the message once.
- * @returns The tool call, answered with the run the message started or joined.
+ * @returns The tool call, answered with the run the message started or joined; it is never sent twice.
  */
 export function sendMessage(threadId: string, message: string, clientRequestId: string): ToolCall<typeof Sent.Type> {
-  return decoded('t3_thread_send', { threadId, message, mode: 'queue', clientRequestId }, Sent)
+  // T3 matches the retry key only within one sign-in, and a new sign-in follows a broken connection.
+  return { ...decoded('t3_thread_send', { threadId, message, mode: 'queue', clientRequestId }, Sent), once: true }
 }
 
 const Waited = Schema.Struct({ runId: Schema.NullOr(Schema.String), status: Schema.String, timedOut: Schema.optional(Schema.Boolean) })
@@ -520,4 +532,199 @@ const InterruptAnswer = Schema.Struct({ status: Schema.String })
  */
 export function interruptRun(threadId: string, runId: string): ToolCall<typeof InterruptAnswer.Type> {
   return decoded('t3_thread_interrupt', { threadId, runId, reason: 'Stopped from Linear.' }, InterruptAnswer)
+}
+
+const PendingList = Schema.Struct({ requestIds: Schema.Array(Schema.String) })
+
+/**
+ * Lists the questions a thread waits on, through `t3_pending_request`. T3
+ * lists only questions still pending, never approvals.
+ *
+ * @example
+ * ```ts
+ * import { listPendingRequests } from './threads.js'
+ *
+ * listPendingRequests('t1').args // => { action: 'list', threadId: 't1' }
+ * ```
+ * @param threadId - The T3 thread.
+ * @returns The tool call, answered with the ids of the pending questions.
+ */
+export function listPendingRequests(threadId: string): ToolCall<typeof PendingList.Type> {
+  return decoded('t3_pending_request', { action: 'list', threadId }, PendingList)
+}
+
+const QuestionOption = Schema.Struct({
+  label: Schema.String,
+  description: Schema.optional(Schema.NullOr(Schema.String)),
+  value: Schema.optional(Schema.NullOr(Schema.String)),
+})
+
+/**
+ * The choices of a question T3 sends without any.
+ *
+ * @returns An empty list.
+ */
+function noOptions(): ReadonlyArray<typeof QuestionOption.Type> {
+  return []
+}
+
+/**
+ * One question of a pending request, as T3 describes it: its id, a short
+ * header, the question, the choices and how it may be answered.
+ *
+ * @example
+ * ```ts
+ * import { Schema } from 'effect'
+ * import { Question } from './threads.js'
+ *
+ * Schema.decodeUnknownSync(Question)({ id: 'q1', header: 'Database', question: 'Which one?', options: [] }).id // => 'q1'
+ * ```
+ */
+export const Question = Schema.Struct({
+  id: Schema.String,
+  header: Schema.optional(Schema.NullOr(Schema.String)),
+  question: Schema.String,
+  options: Schema.optionalWith(Schema.Array(QuestionOption), { default: noOptions }),
+  multiSelect: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  allowCustomAnswer: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  required: Schema.optional(Schema.NullOr(Schema.Boolean)),
+})
+
+/**
+ * A decoded {@link Question}.
+ *
+ * @example
+ * ```ts
+ * import type { Question } from './threads.js'
+ *
+ * const question: Question = { id: 'q1', header: 'Database', question: 'Which one?', options: [{ label: 'Postgres', value: 'postgres' }] }
+ * ```
+ */
+export type Question = typeof Question.Type
+
+const PendingRequest = Schema.Struct({ requestId: Schema.String, questions: Schema.Array(Question) })
+
+/**
+ * Reads one pending question request through `t3_pending_request`.
+ *
+ * @example
+ * ```ts
+ * import { readPendingRequest } from './threads.js'
+ *
+ * readPendingRequest('t1', 'req-1').args // => { action: 'read', threadId: 't1', requestId: 'req-1' }
+ * ```
+ * @param threadId - The T3 thread.
+ * @param requestId - The request to read.
+ * @returns The tool call, answered with the request's questions.
+ */
+export function readPendingRequest(threadId: string, requestId: string): ToolCall<typeof PendingRequest.Type> {
+  return decoded('t3_pending_request', { action: 'read', threadId, requestId }, PendingRequest)
+}
+
+/**
+ * Answers a pending question request through `t3_pending_request`. Each
+ * answer is keyed by its question id. T3 offers no way to decline a question
+ * over MCP.
+ *
+ * @example
+ * ```ts
+ * import { respondPendingRequest } from './threads.js'
+ *
+ * respondPendingRequest('t1', 'req-1', { q1: 'postgres' }).args
+ * // => { action: 'respond', threadId: 't1', requestId: 'req-1', answers: { q1: 'postgres' } }
+ * ```
+ * @param threadId - The T3 thread.
+ * @param requestId - The request to answer.
+ * @param answers - The answers by question id.
+ * @returns The tool call; its answer is not read.
+ */
+export function respondPendingRequest(threadId: string, requestId: string, answers: Readonly<Record<string, string | ReadonlyArray<string>>>): ToolCall<unknown> {
+  return decoded('t3_pending_request', { action: 'respond', threadId, requestId, answers }, Schema.Unknown)
+}
+
+/**
+ * A file to upload to T3: an image, or any other file.
+ *
+ * @example
+ * ```ts
+ * import type { UploadRequest } from './threads.js'
+ *
+ * const upload: UploadRequest = { type: 'image', name: 'image-1.png', mimeType: 'image/png', sizeBytes: 68 }
+ * ```
+ */
+export interface UploadRequest {
+  /** Whether T3 treats it as an image or a plain file. */
+  readonly type: 'image' | 'file'
+  /** The file name T3 shows. */
+  readonly name: string
+  /** The media type. */
+  readonly mimeType: string
+  /** The exact size in bytes. */
+  readonly sizeBytes: number
+}
+
+/**
+ * An attachment T3 has the bytes of, described for
+ * `t3_thread_send_attachments`: T3 takes each one as an object with the
+ * details it was prepared with, not as a bare id.
+ *
+ * @example
+ * ```ts
+ * import type { UploadedAttachment } from './threads.js'
+ *
+ * const image: UploadedAttachment = { type: 'image', id: 'att-1', name: 'image-1.png', mimeType: 'image/png', sizeBytes: 68 }
+ * ```
+ */
+export interface UploadedAttachment extends UploadRequest {
+  /** The attachment id `t3_attachment_prepare_upload` gave. */
+  readonly id: string
+}
+
+const PreparedUpload = Schema.Struct({ attachmentId: Schema.String, relativeUrl: Schema.String })
+
+/**
+ * Asks T3 for a place to upload one attachment, through
+ * `t3_attachment_prepare_upload`. The upload address is valid for ten minutes.
+ *
+ * @example
+ * ```ts
+ * import { prepareUpload } from './threads.js'
+ *
+ * prepareUpload({ type: 'image', name: 'image-1.png', mimeType: 'image/png', sizeBytes: 68 }).name // => 't3_attachment_prepare_upload'
+ * ```
+ * @param upload - What will be uploaded.
+ * @returns The tool call, answered with the attachment id and its upload path.
+ */
+export function prepareUpload(upload: UploadRequest): ToolCall<typeof PreparedUpload.Type> {
+  return decoded('t3_attachment_prepare_upload', { upload: { ...upload } }, PreparedUpload)
+}
+
+/**
+ * Sends a message with uploaded attachments through
+ * `t3_thread_send_attachments`. T3 refuses it for an archived thread.
+ *
+ * @example
+ * ```ts
+ * import { sendAttachments } from './threads.js'
+ *
+ * const image = { type: 'image', id: 'att-1', name: 'image-1.png', mimeType: 'image/png', sizeBytes: 68 } as const
+ * sendAttachments('t1', 'See the screenshot.', [image]).args.attachments // => [image]
+ * ```
+ * @param threadId - The T3 thread to send to.
+ * @param message - The text sent with the attachments; left out when empty.
+ * @param attachments - The uploaded attachments, one to eight, each described as it was prepared.
+ * @returns The tool call, answered with the run the message started; it is never sent twice.
+ */
+export function sendAttachments(threadId: string, message: string, attachments: ReadonlyArray<UploadedAttachment>): ToolCall<typeof Sent.Type> {
+  const described = attachments.map(
+    /**
+     * Copies one attachment into the shape T3 takes.
+     *
+     * @param attachment - An uploaded attachment.
+     * @returns Its description.
+     */
+    (attachment) => ({ type: attachment.type, id: attachment.id, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes }),
+  )
+  const args = message === '' ? { threadId, attachments: described } : { threadId, message, attachments: described }
+  return { ...decoded('t3_thread_send_attachments', args, Sent), once: true }
 }
