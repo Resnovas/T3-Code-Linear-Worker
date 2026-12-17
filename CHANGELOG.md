@@ -1,3 +1,8 @@
+## 0.1.2 (2026-12-17)
+
+### Bug fixes
+
+- **sessions:** write Linear mentions as links and open with the request ([#29](https://github.com/Resnovas/T3-Code-Linear-Worker/pull/29))
 ## 0.1.1 (2026-12-17)
 
 ### Features
