@@ -32,6 +32,13 @@ Each line starts with a word that says how the check went:
 
 Lines indented under a check list the models, folders or rules it found.
 
+In a terminal, `doctor` and `setup` start with a `T3 LINEAR` banner and colour the status words:
+green `OK`, cyan `INFO`, yellow `WARNING` and red `FAIL`. The banner and colours are plain ASCII and
+ANSI colour codes, which the terminals on Linux, macOS and Windows 10 or later show. When the output
+goes to a file or another program, there is no banner and no colour, so the text stays as shown below.
+Set `NO_COLOR=1` to turn colour off in a terminal, or `FORCE_COLOR=1` to keep the banner and colour
+when the output is piped.
+
 ## What you will see
 
 On a working setup the output looks like this. Your models, folders and process number differ.

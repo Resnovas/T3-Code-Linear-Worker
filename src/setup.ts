@@ -42,7 +42,9 @@ import {
   targetEntry,
   targetNameProblem,
 } from './setup-plan.js'
+import { LABELS, printLines, showBanner, type Status } from './style.js'
 import { T3Client } from './t3-client.js'
+import { VERSION } from './version.js'
 import { gitFolders, workerSettingsPath } from './worker-settings.js'
 
 // `setup` writes the worker's settings file, and nothing else: never T3's
@@ -89,9 +91,6 @@ export interface SetupOptions {
   readonly interactive: boolean
 }
 
-/** The status words, padded as `doctor` pads them so the messages line up. */
-const LABELS = { ok: 'OK      ', warning: 'WARNING ', fail: 'FAIL    ', info: 'INFO    ' } as const
-
 /** The mode of a settings file setup creates: readable by the user alone, as it can hold secrets. */
 const NEW_FILE_MODE = 0o600
 
@@ -102,28 +101,8 @@ const NEW_FILE_MODE = 0o600
  * @param text - The sentence after it.
  * @returns An effect that prints the line.
  */
-function say(status: keyof typeof LABELS, text: string): Effect.Effect<void> {
-  return Console.log(LABELS[status] + text)
-}
-
-/**
- * Prints lines as they are.
- *
- * @param lines - The lines to print.
- * @returns An effect that prints them in order.
- */
-function print(lines: ReadonlyArray<string>): Effect.Effect<void> {
-  return Effect.forEach(
-    lines,
-    /**
-     * Prints one line, without the index that `forEach` also passes.
-     *
-     * @param line - One line of the output.
-     * @returns An effect that prints it.
-     */
-    (line) => Console.log(line),
-    { discard: true },
-  )
+function say(status: Status, text: string): Effect.Effect<void> {
+  return printLines([LABELS[status] + text])
 }
 
 /**
@@ -426,7 +405,7 @@ function changeSettings(
           return 0
         }
         yield* Console.log('')
-        yield* print(planned.right.plan)
+        yield* printLines(planned.right.plan)
         if (Option.isSome(text) && settings !== undefined && rewriteChangesMore(text.value, settings)) {
           yield* say('warning', 'Writing the file back changes more than its spacing: keys made only of digits move to the front of their object, a key given twice keeps only its last value, or numbers and escaped characters are written plainly. Check the plan against the file before you say yes.')
         }
@@ -509,7 +488,7 @@ function setupDone(plan: SetupPlan, path: string, backup: Option.Option<string>)
       if (plan.checkoutsLeftOut.length > 0) yield* say('warning', String(plan.checkoutsLeftOut.length) + ' T3 project folders did not fit in vcs.knownCheckouts; the plan above lists them.')
       yield* sayBackup(path, backup)
       yield* say('info', 'The worker applies the change without a restart.')
-      yield* print([
+      yield* printLines([
         '',
         'Next steps:',
         '  1. In Linear, start an agent session and pick the ' + plan.name + ' agent and a model.',
@@ -539,7 +518,7 @@ function planAdd(input: SetupInput, settings: JsonObject | undefined, path: stri
   if (exists && isSetUp(plan)) {
     return Either.left(Effect.zipRight(
       say('warning', 'The target ' + plan.name + ' matches, but vcs.knownCheckouts is full. Nothing to change.'),
-      print(leftOutLines(plan.checkoutsLeftOut)),
+      printLines(leftOutLines(plan.checkoutsLeftOut)),
     ))
   }
   return Either.right({
@@ -565,7 +544,7 @@ function addTarget(options: SetupOptions): Effect.Effect<number, SetupStopped, T
      */
     function* () {
       const projects = yield* checkT3
-      yield* print(yield* cleanupReport(projects))
+      yield* printLines(yield* cleanupReport(projects))
       yield* say('info', 'Setup never changes T3 Code\'s settings.')
       const entry = yield* Effect.mapError(thisProgramTarget, stop)
       const home = yield* homeDirectory
@@ -712,6 +691,7 @@ export const setupCommand = Command.make(
      * @returns Nothing.
      */
     function* () {
+      yield* showBanner(VERSION)
       const terminal = yield* Terminal.Terminal
       const interactive = (yield* terminal.isTTY) && process.stdin.isTTY === true
       const code = yield* runSetup({ ...options, interactive })
