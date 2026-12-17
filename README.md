@@ -227,6 +227,7 @@ settings; `setup` keeps that `env` when it replaces the entry.
 | `T3_LINEAR_RECONNECT_SECONDS` | `60` | How long a session keeps trying to reach T3 after T3 restarts or refuses the sign-in |
 | `T3_LINEAR_STATE_HOME` | `~/.t3-linear-worker` | This program's own folder: it records which new thread replaced an archived or moved one |
 | `T3_LINEAR_WATCH_SECONDS` | `5` | How often an open session checks T3 for runs you started there. `0` stops showing those runs in Linear |
+| `T3_LINEAR_SETTLE_DONE` | on | `off` stops settling the T3 thread of a session marked done in Linear |
 
 ## Security
 

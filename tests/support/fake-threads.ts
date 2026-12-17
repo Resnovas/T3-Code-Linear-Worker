@@ -123,6 +123,8 @@ export interface FakeThread {
   threadStatus?: string
   /** Whether the thread is archived. */
   archived?: boolean
+  /** Whether the thread was settled. */
+  settled?: boolean
   /** The thread's address, as T3 gives it. */
   link?: string
 }
@@ -564,6 +566,12 @@ export const makeFakeThreads = (options: FakeThreadsOptions): FakeThreads => {
       if (thread === undefined) return toolError('thread_not_found', 'The thread was not found.')
       thread.title = String(args['title'])
       return toolResult({ threadId: thread.threadId, action: 'rename', title: thread.title })
+    },
+    t3_thread_organize: (args) => {
+      const thread = threads.get(String(args['threadId']))
+      if (thread === undefined) return toolError('thread_not_found', 'The thread was not found.')
+      if (args['action'] === 'settle') thread.settled = true
+      return toolResult({ sequence: 43 })
     },
     t3_thread_interrupt: (args) => {
       const thread = threads.get(String(args['threadId']))

@@ -522,6 +522,23 @@ export function renameThread(threadId: string, title: string): ToolCall<unknown>
   return decoded('t3_thread_update', { threadId, action: 'rename', title }, Schema.Unknown)
 }
 
+/**
+ * Settles a thread through `t3_thread_organize`, the same as Settle in T3: the
+ * thread leaves the active list but keeps its history.
+ *
+ * @example
+ * ```ts
+ * import { settleThread } from './threads.js'
+ *
+ * settleThread('t1').args // => { threadId: 't1', action: 'settle' }
+ * ```
+ * @param threadId - The T3 thread to settle.
+ * @returns The tool call; its answer is not read.
+ */
+export function settleThread(threadId: string): ToolCall<unknown> {
+  return decoded('t3_thread_organize', { threadId, action: 'settle' }, Schema.Unknown)
+}
+
 const InterruptAnswer = Schema.Struct({ status: Schema.String })
 
 /**
