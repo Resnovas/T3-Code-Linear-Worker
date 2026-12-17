@@ -209,8 +209,8 @@ waiting sentence above after about ten seconds.
   interrupts the T3 run. A T3 run that is not a Linear turn, such as one you started in T3, keeps
   going.
 
-## Not built yet
+## What comes next
 
-These are planned for later steps:
-
-- The first release on npm (see [releasing](releasing.md)).
+Plans and known bugs are tracked in
+[GitHub issues](https://github.com/Resnovas/T3-Code-Linear-Worker/issues), which stay in sync with
+the project's Linear team.
