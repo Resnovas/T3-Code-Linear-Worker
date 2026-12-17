@@ -115,7 +115,7 @@ describe('real Linear sessions', () => {
       expect(callsTo(fake, 't3_thread_update')).toStrictEqual([{ threadId: 'thr-synthetic-1', action: 'rename', title: 'Please fix the login bug.' }])
       expect(callsTo(fake, 't3_thread_send')).toStrictEqual([{
         threadId: 'thr-synthetic-1',
-        message: INSTRUCTIONS_NOTE + '\n\nFollow the house rules.\n\nContext: https://linear.example/issue/EX-1\n\nPlease fix the login bug.\nIt fails on Mondays.',
+        message: 'Context: https://linear.example/issue/EX-1\n\nPlease fix the login bug.\nIt fails on Mondays.\n\n---\n\n' + INSTRUCTIONS_NOTE + '\n\nFollow the house rules.',
         mode: 'queue',
         clientRequestId: expect.any(String),
       }])
