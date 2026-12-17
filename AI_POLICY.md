@@ -118,6 +118,8 @@ On that path the maintainer's latest review must remain approved, and every late
 
 **Named decision approved by Jonathan ([@TGTGamer](https://github.com/TGTGamer)) on 2026-11-28:** this restores the original intent of AI-03 and replaces the 2026-11-20 requirement that the accountable human approve their own PR. Jonathan stays the accountable human for agent work under his account. It does not let an agent impersonate a human, and all other branch protections remain.
 
+An AI agent **MUST** author, sign off and sign every commit under its own agent identity. It **MAY** commit under a human's identity only when that human manually asks for it in the current session; the request covers that session alone and is recorded in the PR or issue. Repository rules **MUST NOT** carve out exceptions for a particular agent platform: a platform's own identity setup belongs in that platform's own configuration. **Named decision approved by Jonathan ([@TGTGamer](https://github.com/TGTGamer)) on 2026-12-01 (HOUSERULES-6).**
+
 Treat a commit authored by a human and signed by that same verified account as that human's own commit. The tool used does not create another identity category. Do not hard-code an author's email or infer account ownership from names, trailers or environment variables.
 
 An agent-authored commit needs a VALID GitHub signature whose signer is the same resolved agent account or bot, compared by stable account ID, not a human account. Sign with the agent's own identity; unsigned, mismatched and unresolvable agent commits fail. No per-tool fingerprint list is needed where GitHub proves this binding.
