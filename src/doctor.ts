@@ -19,6 +19,7 @@ import { Effect, Either, Option } from 'effect'
 import { buildCatalog, type Catalog, type CatalogEntry, effortUnion } from './catalog.js'
 import { homeDirectory, modelsMode } from './environment.js'
 import type { T3Project } from './mcp.js'
+import { DETAIL, LABELS } from './style.js'
 import { T3Client } from './t3-client.js'
 import { activeWorktreeRules, readCleanupSettings } from './t3-settings.js'
 import { gitFolders, missingCheckouts, readWorkerSettings, usesAbsolutePaths } from './worker-settings.js'
@@ -52,12 +53,6 @@ export interface DoctorReport {
   /** How many lines start with FAIL. */
   readonly failures: number
 }
-
-/** The status words, padded so the messages line up. */
-const LABELS = { ok: 'OK      ', warning: 'WARNING ', fail: 'FAIL    ', info: 'INFO    ' } as const
-
-/** Indentation for the detail lines under a check. */
-const DETAIL = '          '
 
 /**
  * Collects report lines in order.

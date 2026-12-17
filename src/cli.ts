@@ -20,6 +20,7 @@ import { Console, Effect, Stream } from 'effect'
 import { runAgent } from './acp/agent.js'
 import { doctorReport } from './doctor.js'
 import { setupCommand, thisProgramTarget } from './setup.js'
+import { printLines, showBanner } from './style.js'
 import { VERSION } from './version.js'
 
 /**
@@ -75,8 +76,9 @@ const printDoctor = Effect.gen(
    * @returns Nothing.
    */
   function* () {
+    yield* showBanner(VERSION)
     const report = yield* doctorReport
-    for (const line of report.lines) yield* Console.log(line)
+    yield* printLines(report.lines)
     if (report.failures > 0) {
       yield* Effect.sync(
         /**

@@ -52,6 +52,7 @@ Code map, all under `src/`:
 | `acp/` | JSON-RPC framing, `session/new` classification, the agent (`agent.ts`), the session lifecycle and prompt loop (`session.ts`), prompt building (`prompt.ts`) and the pure activity mapping (`relay.ts`). |
 | `setup-plan.ts` | Pure: parse the worker's settings, plan the target and the folders, rewrite the JSON keeping every other key in order, describe the plan. |
 | `setup.ts` | The `setup` command: the doctor's T3 checks, the plan, `Prompt.confirm`, backup and atomic write. `thisProgramTarget` is the entry `doctor --print-target` prints. |
+| `style.ts` | The status words, their colours and the `T3 LINEAR` banner, through Node's `util.styleText`. `outputStyle` decides from `NO_COLOR`, `FORCE_COLOR` and standard output's `isTTY` and `hasColors()`; piped output stays plain text. |
 | `doctor.ts`, `cli.ts`, `bin.ts` | The `doctor` report (and `cleanupReport`, which setup reuses), the `@effect/cli` commands and the entry point. |
 
 Rules that matter here:

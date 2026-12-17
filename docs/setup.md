@@ -24,6 +24,9 @@ Open T3 Code, then run:
 t3-linear-worker setup
 ```
 
+In a terminal, setup shows the same banner and coloured status words as `doctor`; see
+[doctor](doctor.md#run-it) for `NO_COLOR` and `FORCE_COLOR`.
+
 Setup works in this order, and stops at the first problem without changing anything:
 
 1. **Checks T3.** The same checks as `doctor`: T3 is running on a loopback address, the `t3` command
