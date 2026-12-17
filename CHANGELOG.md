@@ -1,3 +1,13 @@
+## 0.1.1 (2026-12-17)
+
+### Features
+
+- **cli:** colour the status words and add a banner to doctor and setup ([#28](https://github.com/Resnovas/T3-Code-Linear-Worker/pull/28))
+
+### Thank you
+
+- Jonathan S @TGTGamer
+
 ## 0.1.0 (2026-12-17)
 
 ### Features
