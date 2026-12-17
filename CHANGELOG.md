@@ -1,0 +1,18 @@
+## 0.1.0 (2026-12-17)
+
+### Features
+
+- **core:** add the T3 sign-in, live model list and doctor ([#8](https://github.com/Resnovas/T3-Code-Linear-Worker/pull/8))
+- **sessions:** run Linear sessions in T3 threads and relay replies ([#14](https://github.com/Resnovas/T3-Code-Linear-Worker/pull/14))
+- **sessions:** relay T3 questions and images, and recover when T3 restarts ([#16](https://github.com/Resnovas/T3-Code-Linear-Worker/pull/16))
+- **sessions:** show runs started in T3 in the Linear session ([#18](https://github.com/Resnovas/T3-Code-Linear-Worker/pull/18))
+- **setup:** write the worker target and known checkouts after asking ([#12](https://github.com/Resnovas/T3-Code-Linear-Worker/pull/12))
+
+### Documentation
+
+- **readme:** describe the planned Linear to T3 Code bridge ([4d22f21](https://github.com/Resnovas/T3-Code-Linear-Worker/commit/4d22f21))
+
+### Thank you
+
+- Jonathan S @TGTGamer
+- Jonathan Stevens @TGTGamer
