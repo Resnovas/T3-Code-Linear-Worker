@@ -126,12 +126,18 @@ message once T3 Code is running again.
 ## The worker's instructions
 
 Linear's worker sends instructions with your first message. They mention Linear's own tools, which
-the T3 agent does not have. By default this program sends them to T3 once, with a line saying those
-tools are not connected. To send only your own messages, set `T3_LINEAR_INSTRUCTIONS` to `none` in
+the T3 agent does not have. By default this program sends them to T3 once, after your message and a
+horizontal rule, with a line saying those tools are not connected. So the thread opens with what you
+asked. To send only your own messages, set `T3_LINEAR_INSTRUCTIONS` to `none` in
 the `env` of the `t3` agent in the worker's settings.
 
 Lines at the start of your message that only name skills, such as `/review`, are removed. T3 has its
 own skills.
+
+Linear writes a mention of an issue, a person or a project as a tag, such as
+`<issue id="..." label="RES-89" href="https://linear.app/..." />`. In the message T3 receives, a
+mention becomes a link, `[RES-89](https://linear.app/...)`, and in the thread's title just its label,
+`RES-89`. A long first line is cut at a space for the title, so it does not end mid-word.
 
 ## Stop, follow-ups and restarts
 

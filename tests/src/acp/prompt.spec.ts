@@ -16,7 +16,7 @@
 
 import { describe, expect, it } from '@effect/vitest'
 import { Option } from 'effect'
-import { buildMessage, INSTRUCTIONS_NOTE, sessionIdFor, stripSkills, threadIdFrom, titleFrom } from '../../../src/acp/prompt.js'
+import { buildMessage, INSTRUCTIONS_NOTE, renderMentions, sessionIdFor, stripSkills, threadIdFrom, titleFrom } from '../../../src/acp/prompt.js'
 
 describe('session ids', () => {
   it('turn a thread id into a session id and back', () => {
@@ -53,8 +53,45 @@ describe('titleFrom', () => {
     expect(titleFrom('Context: https://example.test/1\n\n  Fix the login bug  \nMore.')).toBe('Fix the login bug')
     expect(titleFrom('\n\nFirst line\nSecond')).toBe('First line')
     expect(titleFrom('x'.repeat(100))).toBe('x'.repeat(80))
+    expect(titleFrom('word '.repeat(30))).toBe('word '.repeat(16).trim())
     expect(titleFrom('Context: https://example.test/1\n\n')).toBeUndefined()
     expect(titleFrom('')).toBeUndefined()
+  })
+})
+
+const ISSUE = '<issue id="6e37" label="RES-89" href="https://linear.app/resnovas/issue/RES-89/house-rule" />'
+const TITLED = '<issue id="6e37" label="RES-89 House rule: agent commit identity &amp; &quot;PAT&quot; [mapping]" href="https://linear.app/resnovas/issue/RES-89/house-rule" />'
+
+describe('renderMentions', () => {
+  it('writes a Linear mention as a Markdown link, or as its label for a title', () => {
+    expect(renderMentions('Build ' + ISSUE + '. Read it.', 'link')).toBe('Build [RES-89](https://linear.app/resnovas/issue/RES-89/house-rule). Read it.')
+    expect(renderMentions('Build ' + ISSUE + '. Read it.', 'label')).toBe('Build RES-89. Read it.')
+  })
+
+  it('decodes the label, escapes it for Markdown and keeps the link intact', () => {
+    expect(renderMentions(TITLED, 'link')).toBe('[RES-89 House rule: agent commit identity & "PAT" \\[mapping\\]](https://linear.app/resnovas/issue/RES-89/house-rule)')
+    expect(renderMentions('<issue label="A" href="https://x.test/a(b)" />', 'link')).toBe('[A](https://x.test/a%28b%29)')
+  })
+
+  it('falls back to the label without a web link, and leaves tags without a label alone', () => {
+    expect(renderMentions('<user id="u1" label="Jonathan" />', 'link')).toBe('Jonathan')
+    expect(renderMentions('<issue label="A" href="javascript:alert(1)" />', 'link')).toBe('A')
+    expect(renderMentions('<issue id="1" />', 'link')).toBe('<issue id="1" />')
+    expect(renderMentions('<issue label="  " href="https://x.test" />', 'label')).toBe('<issue label="  " href="https://x.test" />')
+    expect(renderMentions('Use a <div> here', 'link')).toBe('Use a <div> here')
+  })
+})
+
+describe('mentions in a first message', () => {
+  it('titles the thread with labels and sends links, with the request before the instructions', () => {
+    const first = { type: 'text', text: 'Build ' + ISSUE + '. Read the issue and its comments, make the change, run the relevant checks, and push your work.' }
+    const second = { type: 'text', text: 'Please resolve the conflicts with #120 from ' + TITLED + '.' }
+    const built = buildMessage([{ type: 'text', text: 'Follow the house rules.' }, first, second], 'forward')
+    expect(built.title).toBe('Build RES-89. Read the issue and its comments, make the change, run the relevant')
+    expect(built.message.startsWith('Build [RES-89](https://linear.app/resnovas/issue/RES-89/house-rule). Read the issue')).toBe(true)
+    expect(built.message).toContain('Please resolve the conflicts with #120 from [RES-89 House rule')
+    expect(built.message).not.toContain('<issue')
+    expect(built.message.endsWith('---\n\n' + INSTRUCTIONS_NOTE + '\n\nFollow the house rules.')).toBe(true)
   })
 })
 
@@ -64,7 +101,7 @@ describe('buildMessage', () => {
 
   it('forwards the instructions with a note, drops them, or treats them as input', () => {
     expect(buildMessage([instructions, input], 'forward')).toStrictEqual({
-      message: INSTRUCTIONS_NOTE + '\n\nFollow the house rules.\n\nContext: https://example.test/1\n\nFix it.',
+      message: 'Context: https://example.test/1\n\nFix it.\n\n---\n\n' + INSTRUCTIONS_NOTE + '\n\nFollow the house rules.',
       title: 'Fix it.',
     })
     expect(buildMessage([instructions, input], 'none')).toStrictEqual({ message: 'Context: https://example.test/1\n\nFix it.', title: 'Fix it.' })
@@ -109,6 +146,7 @@ describe('buildMessage', () => {
 
   it('gives an empty message when there is nothing to send', () => {
     expect(buildMessage([], 'forward')).toStrictEqual({ message: '', title: undefined })
+    expect(buildMessage([instructions, { type: 'text', text: '/only-a-skill' }], 'forward')).toStrictEqual({ message: INSTRUCTIONS_NOTE + '\n\nFollow the house rules.', title: undefined })
     expect(buildMessage([instructions, { type: 'text', text: '/only-a-skill' }], 'none')).toStrictEqual({ message: '', title: undefined })
   })
 })

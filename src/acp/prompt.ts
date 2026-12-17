@@ -35,7 +35,8 @@ export const PLACEHOLDER_TITLE = 'Linear session (waiting for its first message)
 
 /**
  * The line put before the worker's instructions, which name Linear tools the
- * T3 agent does not have.
+ * T3 agent does not have. The instructions follow the user's text, below a
+ * Markdown rule.
  *
  * @example
  * ```ts
@@ -174,16 +175,117 @@ export interface PromptMessage {
   readonly title: string | undefined
 }
 
+/** A Linear mention: a self-closing tag such as `<issue id="..." label="RES-89" href="..." />`. */
+const MENTION = /<([a-z][a-z-]*)((?:\s+[A-Za-z][\w-]*="[^"]*")*)\s*\/>/g
+
+/** One attribute of a mention tag. */
+const ATTRIBUTE = /([A-Za-z][\w-]*)="([^"]*)"/g
+
+/** The character references Linear writes inside attribute values. */
+const ENTITIES: Readonly<Record<string, string>> = { '&quot;': '"', '&#34;': '"', '&apos;': '\'', '&#39;': '\'', '&lt;': '<', '&gt;': '>', '&amp;': '&' }
+
+/**
+ * Reads a mention tag's attributes, with character references decoded.
+ *
+ * @param attributes - The text between the tag name and `/>`.
+ * @returns Each attribute's value by its name.
+ */
+function mentionAttributes(attributes: string): ReadonlyMap<string, string> {
+  const values = new Map<string, string>()
+  for (const match of attributes.matchAll(ATTRIBUTE)) {
+    const value = (match[2] ?? '').replace(
+      /&(?:quot|#34|apos|#39|lt|gt|amp);/g,
+      /**
+       * Decodes one character reference.
+       *
+       * @param entity - The reference, such as `&amp;`.
+       * @returns The character it stands for.
+       */
+      (entity) => ENTITIES[entity] ?? entity,
+    )
+    values.set(match[1] ?? '', value)
+  }
+  return values
+}
+
+/**
+ * How `renderMentions` writes a mention: a Markdown link to it, or its label
+ * alone, as a thread title needs.
+ *
+ * @example
+ * ```ts
+ * import type { MentionForm } from './prompt.js'
+ *
+ * const form: MentionForm = 'link'
+ * ```
+ */
+export type MentionForm = 'link' | 'label'
+
+/**
+ * Writes the Linear mentions in a message, such as
+ * `<issue id="..." label="RES-89" href="https://linear.app/..." />`, as T3
+ * shows them best: a Markdown link `[RES-89](https://linear.app/...)`, or just
+ * `RES-89` in a title. A tag without a label is left as it is.
+ *
+ * @example
+ * ```ts
+ * import { renderMentions } from './prompt.js'
+ *
+ * renderMentions('Build <issue id="1" label="RES-89" href="https://linear.app/x/issue/RES-89" />.', 'link')
+ * // => 'Build [RES-89](https://linear.app/x/issue/RES-89).'
+ * renderMentions('Build <issue id="1" label="RES-89" href="https://linear.app/x/issue/RES-89" />.', 'label') // => 'Build RES-89.'
+ * ```
+ * @param text - Text from Linear.
+ * @param form - Whether to write each mention as a link or as its label.
+ * @returns The text with its mentions written out.
+ */
+export function renderMentions(text: string, form: MentionForm): string {
+  return text.replace(
+    MENTION,
+    /**
+     * Writes one mention.
+     *
+     * @param tag - The whole tag.
+     * @param _name - The tag name, such as `issue`.
+     * @param attributes - The tag's attributes.
+     * @returns The mention as a link or a label, or the tag when it has no label.
+     */
+    (tag: string, _name: string, attributes: string) => {
+      const values = mentionAttributes(attributes)
+      const label = values.get('label')?.trim()
+      if (label === undefined || label === '') return tag
+      const href = values.get('href')
+      if (form === 'label' || href === undefined || !/^https?:\/\/\S+$/.test(href)) return label
+      return '[' + label.replace(/[[\]\\]/g, '\\$&') + '](' + href.replaceAll('(', '%28').replaceAll(')', '%29') + ')'
+    },
+  )
+}
+
+/**
+ * Cuts a title to TITLE_LENGTH characters, at a space when one is in the
+ * second half, so the title does not end inside a word.
+ *
+ * @param line - One trimmed line.
+ * @returns The line, at most TITLE_LENGTH characters long.
+ */
+function clipTitle(line: string): string {
+  if (line.length <= TITLE_LENGTH) return line
+  const cut = line.slice(0, TITLE_LENGTH + 1).lastIndexOf(' ')
+  return (cut > TITLE_LENGTH / 2 ? line.slice(0, cut) : line.slice(0, TITLE_LENGTH)).trim()
+}
+
 /**
  * Picks a thread title from the user's text: the first non-empty line after
  * the worker's `Context:` line, or the first non-empty line when there is no
- * such line, cut to 80 characters.
+ * such line. Linear mentions become their labels, and a line longer than 80
+ * characters is cut at a space.
  *
  * @example
  * ```ts
  * import { titleFrom } from './prompt.js'
  *
  * titleFrom('Context: https://example.test/1\n\nFix the login bug\nIt fails.') // => 'Fix the login bug'
+ * titleFrom('Build <issue id="1" label="RES-89" href="https://linear.app/x/issue/RES-89" />.') // => 'Build RES-89.'
  * ```
  * @param text - The user's text.
  * @returns The title, or undefined when there is no text to take it from.
@@ -200,8 +302,8 @@ export function titleFrom(text: string): string | undefined {
     (line) => line.startsWith('Context:'),
   )
   for (const line of context === -1 ? lines : lines.slice(context + 1)) {
-    const trimmed = line.trim()
-    if (trimmed !== '') return trimmed.slice(0, TITLE_LENGTH).trim()
+    const trimmed = renderMentions(line, 'label').trim()
+    if (trimmed !== '') return clipTitle(trimmed)
   }
   return undefined
 }
@@ -211,10 +313,12 @@ export function titleFrom(text: string): string | undefined {
  * Text blocks are kept, each without a leading skills line; a resource link
  * becomes its address and an embedded text resource its text; an image or a
  * file resource with a blob is left for the attachment upload; anything else,
- * such as audio, becomes one line saying it was left out. The parts are
- * joined with a blank line. On a new session's first prompt with at least two
- * text blocks, the first block is the worker's instructions, handled as the
- * mode says.
+ * such as audio, becomes one line saying it was left out. Linear mentions in
+ * the user's text become Markdown links. The parts are joined with a blank
+ * line. On a new session's first prompt with at least two text blocks, the
+ * first block is the worker's instructions, handled as the mode says: when
+ * forwarded, they come after the user's text, below a rule and the note, so
+ * the request is what the thread opens with.
  *
  * @example
  * ```ts
@@ -240,6 +344,7 @@ export function buildMessage(blocks: ReadonlyArray<unknown>, mode: InstructionsM
   const hasInstructions = mode !== 'absent' && textBlocks >= 2 && textOf(blocks[0]) !== undefined
   const parts: Array<string> = []
   const userText: Array<string> = []
+  let instructions: string | undefined
   blocks.forEach(
     /**
      * Adds one block's text to the message.
@@ -250,7 +355,7 @@ export function buildMessage(blocks: ReadonlyArray<unknown>, mode: InstructionsM
     (block, index) => {
       const text = textOf(block)
       if (hasInstructions && index === 0) {
-        if (mode === 'forward' && text !== undefined) parts.push(INSTRUCTIONS_NOTE + '\n\n' + text.trimEnd())
+        if (mode === 'forward' && text !== undefined) instructions = INSTRUCTIONS_NOTE + '\n\n' + text.trimEnd()
         return
       }
       if (text === undefined) {
@@ -259,9 +364,10 @@ export function buildMessage(blocks: ReadonlyArray<unknown>, mode: InstructionsM
       }
       const own = stripSkills(text).trimEnd()
       if (own.trim() === '') return
-      parts.push(own)
+      parts.push(renderMentions(own, 'link'))
       userText.push(own)
     },
   )
+  if (instructions !== undefined) parts.push(parts.length === 0 ? instructions : '---\n\n' + instructions)
   return { message: parts.join('\n\n'), title: titleFrom(userText.join('\n\n')) }
 }
