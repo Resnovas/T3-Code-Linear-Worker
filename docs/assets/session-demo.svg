@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 440" width="1280" height="440" role="img" aria-labelledby="demo-title demo-desc">
+  <title id="demo-title">A session, side by side in Linear and T3 Code</title>
+  <desc id="demo-desc">Animated illustration, not a screenshot. A message sent in Linear appears in the T3 Code thread. T3's tool steps and reply appear in T3 first and in Linear about a second later. A message typed in T3 then shows in Linear, quoted.</desc>
+  <style>
+    text { font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 16px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .pulse { animation: pulse 1.6s linear infinite; }
+    @keyframes pulse { 0% { transform: translateX(0); opacity: 0; } 20% { opacity: 1; } 80% { opacity: 1; } 100% { transform: translateX(36px); opacity: 0; } }
+    @keyframes s0 { 0%, 3% { opacity: 0; transform: translateY(8px); } 6%, 94% { opacity: 1; transform: translateY(0); } 99%, 100% { opacity: 0; } }
+    .s0 { animation: s0 14s ease-out infinite; }
+    @keyframes s1 { 0%, 9% { opacity: 0; transform: translateY(8px); } 12%, 94% { opacity: 1; transform: translateY(0); } 99%, 100% { opacity: 0; } }
+    .s1 { animation: s1 14s ease-out infinite; }
+    @keyframes s2 { 0%, 18% { opacity: 0; transform: translateY(8px); } 21%, 94% { opacity: 1; transform: translateY(0); } 99%, 100% { opacity: 0; } }
+    .s2 { animation: s2 14s ease-out infinite; }
+    @keyframes s3 { 0%, 25% { opacity: 0; transform: translateY(8px); } 28%, 94% { opacity: 1; transform: translateY(0); } 99%, 100% { opacity: 0; } }
+    .s3 { animation: s3 14s ease-out infinite; }
+    @keyframes s4 { 0%, 32% { opacity: 0; transform: translateY(8px); } 35%, 94% { opacity: 1; transform: translateY(0); } 99%, 100% { opacity: 0; } }
+    .s4 { animation: s4 14s ease-out infinite; }
+    @keyframes s5 { 0%, 39% { opacity: 0; transform: translateY(8px); } 42%, 94% { opacity: 1; transform: translateY(0); } 99%, 100% { opacity: 0; } }
+    .s5 { animation: s5 14s ease-out infinite; }
+    @keyframes s6 { 0%, 46% { opacity: 0; transform: translateY(8px); } 49%, 94% { opacity: 1; transform: translateY(0); } 99%, 100% { opacity: 0; } }
+    .s6 { animation: s6 14s ease-out infinite; }
+    @keyframes s7 { 0%, 53% { opacity: 0; transform: translateY(8px); } 56%, 94% { opacity: 1; transform: translateY(0); } 99%, 100% { opacity: 0; } }
+    .s7 { animation: s7 14s ease-out infinite; }
+    @keyframes s8 { 0%, 63% { opacity: 0; transform: translateY(8px); } 66%, 94% { opacity: 1; transform: translateY(0); } 99%, 100% { opacity: 0; } }
+    .s8 { animation: s8 14s ease-out infinite; }
+    @keyframes s9 { 0%, 72% { opacity: 0; transform: translateY(8px); } 75%, 94% { opacity: 1; transform: translateY(0); } 99%, 100% { opacity: 0; } }
+    .s9 { animation: s9 14s ease-out infinite; }
+    @media (prefers-reduced-motion: reduce) { g[class^="s"], .pulse { animation: none; opacity: 1; } }
+  </style>
+  <rect width="1280" height="440" rx="28" fill="#0b1020"/>
+  <rect x="40" y="24" width="556" height="372" rx="18" fill="#111827" stroke="#1f2937"/><rect x="40" y="24" width="556" height="44" rx="18" fill="#161f33"/><rect x="40" y="50" width="556" height="18" fill="#161f33"/><circle cx="62" cy="46" r="5" fill="#ef4444" opacity="0.7"/><circle cx="78" cy="46" r="5" fill="#f59e0b" opacity="0.7"/><circle cx="94" cy="46" r="5" fill="#22c55e" opacity="0.7"/><text x="318" y="52" text-anchor="middle" font-size="16" font-weight="600" fill="#c7d2fe">Linear agent session</text>
+  <rect x="684" y="24" width="556" height="372" rx="18" fill="#111827" stroke="#1f2937"/><rect x="684" y="24" width="556" height="44" rx="18" fill="#161f33"/><rect x="684" y="50" width="556" height="18" fill="#161f33"/><circle cx="706" cy="46" r="5" fill="#ef4444" opacity="0.7"/><circle cx="722" cy="46" r="5" fill="#f59e0b" opacity="0.7"/><circle cx="738" cy="46" r="5" fill="#22c55e" opacity="0.7"/><text x="962" y="52" text-anchor="middle" font-size="16" font-weight="600" fill="#99f6e4">T3 Code thread</text>
+  <g stroke="#334155" stroke-width="2" stroke-dasharray="3 5"><line x1="620" y1="210" x2="660" y2="210"/></g>
+  <circle class="pulse" cx="622" cy="210" r="4" fill="#a5b4fc"/>
+  <text x="640" y="236" font-size="12" text-anchor="middle" fill="#64748b">about 1 s</text>
+  <g class="s0"><rect x="308" y="92" width="264" height="40" rx="12" fill="#312e81" stroke="#6366f1"/><text x="560" y="118" text-anchor="end" fill="#e0e7ff">Fix the flaky login test</text><text x="310" y="84" font-size="12" fill="#94a3b8">You</text></g>
+  <g class="s1"><rect x="952" y="92" width="264" height="40" rx="12" fill="#312e81" stroke="#6366f1"/><text x="1204" y="118" text-anchor="end" fill="#e0e7ff">Fix the flaky login test</text><text x="954" y="84" font-size="12" fill="#94a3b8">You</text></g>
+  <g class="s2"><rect x="708" y="146" width="508" height="34" rx="8" fill="#0f172a" stroke="#1e293b"/><circle cx="726" cy="163" r="5" fill="#22c55e"/><text class="mono" x="742" y="169" font-size="15" fill="#cbd5e1">Read  tests/login.test.ts</text></g>
+  <g class="s3"><rect x="64" y="146" width="508" height="34" rx="8" fill="#0f172a" stroke="#1e293b"/><circle cx="82" cy="163" r="5" fill="#22c55e"/><text class="mono" x="98" y="169" font-size="15" fill="#cbd5e1">Read  tests/login.test.ts</text></g>
+  <g class="s4"><rect x="708" y="186" width="508" height="34" rx="8" fill="#0f172a" stroke="#1e293b"/><circle cx="726" cy="203" r="5" fill="#22c55e"/><text class="mono" x="742" y="209" font-size="15" fill="#cbd5e1">Ran   pnpm test login</text></g>
+  <g class="s5"><rect x="64" y="186" width="508" height="34" rx="8" fill="#0f172a" stroke="#1e293b"/><circle cx="82" cy="203" r="5" fill="#22c55e"/><text class="mono" x="98" y="209" font-size="15" fill="#cbd5e1">Ran   pnpm test login</text></g>
+  <g class="s6"><text x="708" y="240" font-size="12" fill="#94a3b8">Agent</text><rect x="708" y="248" width="508" height="40" rx="12" fill="#1e293b"/><text x="722" y="274" fill="#e2e8f0">Fixed: the test now waits for the session cookie.</text></g>
+  <g class="s7"><text x="64" y="240" font-size="12" fill="#94a3b8">Agent</text><rect x="64" y="248" width="508" height="40" rx="12" fill="#1e293b"/><text x="78" y="274" fill="#e2e8f0">Fixed: the test now waits for the session cookie.</text></g>
+  <g class="s8"><rect x="942" y="320" width="274" height="40" rx="12" fill="#134e4a" stroke="#14b8a6"/><text x="1204" y="346" text-anchor="end" fill="#e0e7ff">Add a regression test too</text><text x="944" y="312" font-size="12" fill="#94a3b8">You, typing in T3</text></g>
+  <g class="s9"><text x="64" y="312" font-size="12" fill="#94a3b8">Agent, running in T3 Code</text><rect x="64" y="320" width="508" height="40" rx="12" fill="#1e293b"/><rect x="74" y="328" width="4" height="24" rx="2" fill="#14b8a6"/><text x="88" y="346" font-size="15" fill="#e2e8f0">Message typed in T3 Code: Add a regression test too</text></g>
+  <text x="640" y="424" font-size="12" text-anchor="middle" fill="#475569">Illustration of the flow, not a screenshot of either app</text>
+</svg>

@@ -1,13 +1,24 @@
+<div align="center">
+
+<img src="docs/assets/hero.svg" width="100%" alt="T3 Code Linear Worker. Linear sends the session, T3 Code does the work. An animated relay carries messages from a Linear session through t3-linear-worker to a T3 Code thread, and T3's activity back.">
+
 # T3 Code Linear Worker
 
-Run the agent sessions that [Linear](https://linear.app) dispatches to your machine inside
-[T3 Code](https://github.com/pingdotgg/t3code), so you can watch and steer each one from either app.
-This is an independent project. It is not made or endorsed by Linear or by the makers of T3 Code.
+**Assign an issue in Linear. Watch the agent work in T3 Code. Steer it from either app.**
 
 [![Status: in development](https://img.shields.io/badge/status-in%20development-orange)](#roadmap)
 [![Licence: FCL-1.0-MIT](https://img.shields.io/badge/licence-FCL--1.0--MIT-blue)](#licence)
 [![Platforms: Linux, macOS and Windows](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](#requirements)
 [![Built with Effect](https://img.shields.io/badge/built%20with-Effect-black)](https://effect.website)
+
+[Quick start](#quick-start) · [What it does](#what-it-does) · [How it works](#how-it-works) ·
+[Settings](#settings) · [Sessions guide](docs/sessions.md)
+
+</div>
+
+Run the agent sessions that [Linear](https://linear.app) dispatches to your machine inside
+[T3 Code](https://github.com/pingdotgg/t3code), so you can watch and steer each one from either app.
+This is an independent project. It is not made or endorsed by Linear or by the makers of T3 Code.
 
 > [!IMPORTANT]
 > This project is in development and has no release yet. This build runs sessions: it opens a T3
@@ -18,6 +29,30 @@ This is an independent project. It is not made or endorsed by Linear or by the m
 > the first release is not published yet.
 > The design comes from tests against T3 Code 0.1.15 and Linear's local coding worker build 818.1.
 > The [sessions guide](docs/sessions.md) covers what a session does in detail.
+
+## Why use it
+
+- **One session, two windows.** Linear keeps the issue, the history and your team in the loop. T3
+  Code shows the full thread: every tool call, diff and reply, as it happens.
+- **The models you already use.** Your favourite models from Claude, Codex, Antigravity, Amp and
+  the other T3 providers appear in Linear's model picker, read live from T3. See [Models](#models).
+- **Nothing to host.** It runs on your machine, talks to T3 only over loopback, keeps no database
+  and never writes a token to disk.
+
+<img src="docs/assets/session-demo.svg" width="100%" alt="Animated illustration: a message sent in a Linear agent session appears in the T3 Code thread. T3's tool steps and reply appear in T3 first and in Linear about a second later. A message typed in T3 then shows in Linear, quoted.">
+
+## Quick start
+
+With T3 Code open and Linear's local coding worker signed in:
+
+```shell
+npm install --global @resnovas/t3-code-linear-worker   # not on npm yet; see the note below
+t3-linear-worker setup                                 # shows the plan, asks once, then writes
+t3-linear-worker doctor                                # checks everything, changes nothing
+```
+
+Then start an agent session in Linear and pick the `t3` agent and a model.
+[Install and set up](#install-and-set-up) explains each step.
 
 ## What it does
 

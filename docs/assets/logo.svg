@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="logo-title">
+  <title id="logo-title">T3 Code Linear Worker logo: two nodes joined by a two-way relay loop</title>
+  <defs>
+    <linearGradient id="logo-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b5bf0"/>
+      <stop offset="1" stop-color="#0ea5a4"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#logo-bg)"/>
+  <g fill="none" stroke="#ffffff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M100 88 H156 Q184 88 184 116 V126"/>
+    <path d="M156 168 H100 Q72 168 72 140 V130" opacity="0.72"/>
+  </g>
+  <polygon points="170,124 198,124 184,140" fill="#ffffff"/>
+  <polygon points="58,132 86,132 72,116" fill="#ffffff" opacity="0.72"/>
+  <circle cx="72" cy="88" r="26" fill="#ffffff"/>
+  <rect x="158" y="142" width="52" height="52" rx="14" fill="#ffffff"/>
+</svg>

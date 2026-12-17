@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" width="1280" height="400" role="img" aria-labelledby="hero-title hero-desc">
+  <title id="hero-title">T3 Code Linear Worker</title>
+  <desc id="hero-desc">Linear sends the session, T3 Code does the work. Messages travel from a Linear session through t3-linear-worker to a T3 Code thread, and T3's activity streams back.</desc>
+  <style>
+    text { font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .fwd { animation: fwd 2.4s linear infinite; }
+    .back { animation: back 2.4s linear infinite; animation-delay: 1.2s; opacity: 0; }
+    .fwd2 { animation-delay: 0.6s; opacity: 0; }
+    .back2 { animation-delay: 1.8s; }
+    .glow { animation: glow 3.2s ease-in-out infinite; transform-origin: 192px 200px; }
+    @keyframes fwd { 0% { transform: translateX(0); opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } 100% { transform: translateX(64px); opacity: 0; } }
+    @keyframes back { 0% { transform: translateX(0); opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } 100% { transform: translateX(-64px); opacity: 0; } }
+    @keyframes glow { 0%, 100% { opacity: 0.25; transform: scale(0.92); } 50% { opacity: 0.6; transform: scale(1.06); } }
+    @media (prefers-reduced-motion: reduce) { .fwd, .back, .glow { animation: none; opacity: 1; } }
+  </style>
+  <defs>
+    <linearGradient id="hero-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1020"/>
+      <stop offset="1" stop-color="#111a33"/>
+    </linearGradient>
+    <linearGradient id="hero-mark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b5bf0"/>
+      <stop offset="1" stop-color="#0ea5a4"/>
+    </linearGradient>
+    <radialGradient id="hero-halo">
+      <stop offset="0" stop-color="#7c7cff" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#7c7cff" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="hero-dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#ffffff" opacity="0.06"/>
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="400" rx="28" fill="url(#hero-bg)"/>
+  <rect width="1280" height="400" rx="28" fill="url(#hero-dots)"/>
+
+  <!-- Logo, the same mark as logo.svg -->
+  <circle class="glow" cx="192" cy="200" r="150" fill="url(#hero-halo)"/>
+  <g transform="translate(88 96) scale(0.8125)">
+    <rect width="256" height="256" rx="56" fill="url(#hero-mark)"/>
+    <g fill="none" stroke="#ffffff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M100 88 H156 Q184 88 184 116 V126"/>
+      <path d="M156 168 H100 Q72 168 72 140 V130" opacity="0.72"/>
+    </g>
+    <polygon points="170,124 198,124 184,140" fill="#ffffff"/>
+    <polygon points="58,132 86,132 72,116" fill="#ffffff" opacity="0.72"/>
+    <circle cx="72" cy="88" r="26" fill="#ffffff"/>
+    <rect x="158" y="142" width="52" height="52" rx="14" fill="#ffffff"/>
+  </g>
+
+  <text x="360" y="132" font-size="54" font-weight="700" fill="#ffffff">T3 Code Linear Worker</text>
+  <text x="360" y="182" font-size="26" fill="#c7d2fe">Linear sends the session. T3 Code does the work.</text>
+  <text x="360" y="218" font-size="20" fill="#94a3b8">Watch and steer every agent run from either app.</text>
+
+  <!-- Relay strip -->
+  <g font-size="19" text-anchor="middle">
+    <rect x="360" y="272" width="240" height="64" rx="32" fill="#1e2747" stroke="#5b5bf0" stroke-width="2"/>
+    <text x="480" y="311" fill="#e0e7ff">Linear session</text>
+    <rect x="680" y="272" width="240" height="64" rx="32" fill="#1e2747" stroke="#8b8bf5" stroke-width="2"/>
+    <text class="mono" x="800" y="311" fill="#e0e7ff">t3-linear-worker</text>
+    <rect x="1000" y="272" width="240" height="64" rx="32" fill="#1e2747" stroke="#0ea5a4" stroke-width="2"/>
+    <text x="1120" y="311" fill="#ccfbf1">T3 Code thread</text>
+  </g>
+  <g stroke="#334155" stroke-width="2" stroke-dasharray="4 6">
+    <line x1="604" y1="294" x2="676" y2="294"/>
+    <line x1="604" y1="314" x2="676" y2="314"/>
+    <line x1="924" y1="294" x2="996" y2="294"/>
+    <line x1="924" y1="314" x2="996" y2="314"/>
+  </g>
+  <!-- Messages travel right on the upper line; T3's activity comes back on the lower one -->
+  <circle class="fwd" cx="608" cy="294" r="5" fill="#a5b4fc"/>
+  <circle class="fwd fwd2" cx="928" cy="294" r="5" fill="#a5b4fc"/>
+  <circle class="back" cx="992" cy="314" r="5" fill="#5eead4"/>
+  <circle class="back back2" cx="672" cy="314" r="5" fill="#5eead4"/>
+  <text x="640" y="362" font-size="14" text-anchor="middle" fill="#64748b">ACP over stdio</text>
+  <text x="960" y="362" font-size="14" text-anchor="middle" fill="#64748b">MCP over loopback</text>
+</svg>
