@@ -1,6 +1,6 @@
 {
   "name": "@resnovas/t3-code-linear-worker",
-  "version": "0.0.0",
+  "version": "0.1.3",
   "description": "Run the agent sessions that Linear's local coding worker dispatches inside T3 Code.",
   "keywords": [
     "t3-code",
