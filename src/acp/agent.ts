@@ -33,6 +33,7 @@ import type { Ask } from './pending.js'
 import { sessionIdFor, threadIdFrom } from './prompt.js'
 import { messageChunk, type SessionUpdate } from './relay.js'
 import { admitPrompt, type Emit, type LoadedT3, makeThreadSession, type OpenedThread, openThread, requestCancel, resumeThread, runPrompt, type StopReason, type ThreadSession } from './session.js'
+import { settleDoneSessions } from './done.js'
 import { startWatching, stopBackground } from './foreign.js'
 import { takesBackground } from './watch.js'
 
@@ -380,6 +381,8 @@ function answerThreadSession(
       if (Option.isSome(previous) && previous.value._tag !== 'probe') yield* Scope.close(previous.value.scope, Exit.void)
       yield* Ref.update(state.sessions, HashMap.set<string, OpenSession>(sessionId, session))
       yield* startWatching(session, updatesFor(state, sessionId), takesBackground(yield* Ref.get(state.clientCapabilities)))
+      // Settles the T3 threads of Linear sessions marked done since the last sweep, in the background.
+      yield* Effect.forkIn(settleDoneSessions(session.link), session.scope)
       return ok({ sessionId, configOptions: configOptions(session.catalog, yield* Ref.get(session.selection)) })
     },
   )

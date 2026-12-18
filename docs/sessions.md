@@ -187,10 +187,26 @@ If T3 Code is not running when a session starts, Linear shows the `t3` agent as 
 | `T3_LINEAR_RECONNECT_SECONDS` | `60` | How long to keep trying to reach T3 again, from the first failed call, before the turn ends. Fractions are allowed; any value that is not a positive number means the default. |
 | `T3_LINEAR_STATE_HOME` | `~/.t3-linear-worker` | The folder for this program's own state, such as `session-aliases.json`. |
 | `T3_LINEAR_WATCH_SECONDS` | `5` | How often, in seconds, to look for runs started in T3 between Linear turns. Fractions are allowed; `0` turns it off; any other value that is not a number of zero or more means the default. |
+| `T3_LINEAR_SETTLE_DONE` | on | `off` turns off settling done sessions' threads (see Done sessions). |
 
 The runtime mode is `full-access` by default because T3's approval requests cannot be answered from
 Linear. With another mode, a run that needs an approval waits in T3, and Linear shows the
 waiting sentence above after about ten seconds.
+
+## Done sessions
+
+When you mark a session done in Linear, its T3 thread is settled the next time any session opens
+(each new session or new turn runs the sweep). Linear's worker never tells this program that a
+session is done: `session/close` only means the worker closed an idle agent, five minutes after
+each turn. So the sweep reads what the worker leaves on this computer: its log
+(`~/.local/state/linear/local-coding-worker.log`), where a checkout retired with the reason
+`archived` marks a done session, and its database (`~/.linear/local-coding-worker/database/worker.db`),
+which links that worktree to the session's T3 thread. Both are internal to Linear's worker; if
+either is missing or changes, nothing is settled and sessions work as before. Settled sessions are
+remembered in `settled-sessions.json` in the state folder.
+
+Not synced, because neither Linear nor its worker offers a way: settling or snoozing in T3 does not
+mark the Linear session done, and snoozing in Linear's Workbench has no state an agent can read.
 
 ## Known limits
 

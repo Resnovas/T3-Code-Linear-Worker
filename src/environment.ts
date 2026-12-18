@@ -23,10 +23,16 @@ import { SessionFailed } from './errors.js'
  * Reads an environment variable through Effect's configuration, treating an
  * empty value as unset.
  *
+ * @example
+ * ```ts
+ * import { optionalVariable } from './environment.js'
+ *
+ * const stateHome = optionalVariable('XDG_STATE_HOME')
+ * ```
  * @param name - The variable to read.
  * @returns The value when it is set and not empty.
  */
-const optionalVariable = (name: string): Effect.Effect<Option.Option<string>> =>
+export const optionalVariable = (name: string): Effect.Effect<Option.Option<string>> =>
   Config.option(Config.nonEmptyString(name)).pipe(Effect.orElseSucceed(Option.none))
 
 /**
