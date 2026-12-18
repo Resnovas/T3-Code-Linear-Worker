@@ -1,3 +1,17 @@
+## 0.1.3 (2026-12-18)
+
+### Features
+
+- **sessions:** settle the T3 thread when its Linear session is marked done ([#39](https://github.com/Resnovas/T3-Code-Linear-Worker/pull/39))
+
+### Documentation
+
+- **readme:** add a logo, animated banners and a quick start ([#36](https://github.com/Resnovas/T3-Code-Linear-Worker/pull/36))
+
+### Thank you
+
+- Jonathan S @TGTGamer
+
 ## 0.1.2 (2026-12-17)
 
 ### Bug fixes
