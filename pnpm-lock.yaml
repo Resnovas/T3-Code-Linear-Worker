@@ -195,8 +195,8 @@ importers:
         specifier: 0.30.1
         version: 0.30.1(effect@3.22.6)(vitest@4.1.9)
       '@types/node':
-        specifier: ^24.0.0
-        version: 24.19.5
+        specifier: ^26.6.12
+        version: 26.6.12
       '@vitest/coverage-v8':
         specifier: 4.1.9
         version: 4.1.9(vitest@4.1.9)
@@ -217,7 +217,7 @@ importers:
         version: 8.76.0(eslint@10.15.0(supports-color@7.2.0))(supports-color@7.2.0)(typescript@6.0.3)
       vitest:
         specifier: 4.1.9
-        version: 4.1.9(@types/node@24.19.5)(@vitest/coverage-v8@4.1.9)(vite@8.4.3(@types/node@24.19.5)(yaml@2.9.1))
+        version: 4.1.9(@types/node@26.6.12)(@vitest/coverage-v8@4.1.9)(vite@8.4.3(@types/node@26.6.12)(yaml@2.9.1))
 
 packages:
 
@@ -761,8 +761,8 @@ packages:
   '@types/json-schema@7.0.15':
     resolution: {integrity: sha512-5+fP8P8MFNC+AyZCDxrB2pkZFPGzqQWUzpSeuuVLvm8VMcorNYavBqoFcxK8bQz4Qsbn4oUEEem4wDLfcysGHA==}
 
-  '@types/node@24.19.5':
-    resolution: {integrity: sha512-ec/rFZqAUZi/EC7ULlCz+5PA1LhVyJRuKosNWxIwxqmTBl2s3HrNfHePxJboPKzzjPl4POoSp1b0bSyrjz2sRQ==}
+  '@types/node@26.6.12':
+    resolution: {integrity: sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==}
 
   '@typescript-eslint/eslint-plugin@8.76.0':
     resolution: {integrity: sha512-zZlTnZBaPtAuFcbFsFjUU5DcAj47rn4YH6I1gmIt9KqWYwsSjVDM6Sw/HlahpynfX/a2tTu3ybRCqUeuLMWS2g==}
@@ -1684,8 +1684,8 @@ packages:
     engines: {node: '>=14.17'}
     hasBin: true
 
-  undici-types@7.24.6:
-    resolution: {integrity: sha512-WRNW+sJgj5OBN4/0JpHFqtqzhpbnV0GuB+OozA9gCL7a993SmU+1JBZCzLNxYsbMfIeDL+lTsphD5jN5N+n0zg==}
+  undici-types@8.9.0:
+    resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
   undici@7.30.1:
     resolution: {integrity: sha512-03KrMbjIFDWQR5RNPrSw3bd1r12JpyFQl9/yxjUbJtqkjmllqC5lFjZh6ujeuJCKr8EOQvRW872Oy/az+nLYxg==}
@@ -1991,7 +1991,7 @@ snapshots:
   '@effect/vitest@0.30.1(effect@3.22.6)(vitest@4.1.9)':
     dependencies:
       effect: 3.22.6
-      vitest: 4.1.9(@types/node@24.19.5)(@vitest/coverage-v8@4.1.9)(vite@8.4.3(@types/node@24.19.5)(yaml@2.9.1))
+      vitest: 4.1.9(@types/node@26.6.12)(@vitest/coverage-v8@4.1.9)(vite@8.4.3(@types/node@26.6.12)(yaml@2.9.1))
 
   '@effect/workflow@0.19.1(@effect/experimental@0.61.3(@effect/platform@0.97.4(effect@3.22.6))(effect@3.22.6))(@effect/platform@0.97.4(effect@3.22.6))(@effect/rpc@0.76.4(@effect/platform@0.97.4(effect@3.22.6))(effect@3.22.6))(effect@3.22.6)':
     dependencies:
@@ -2290,9 +2290,9 @@ snapshots:
 
   '@types/json-schema@7.0.15': {}
 
-  '@types/node@24.19.5':
+  '@types/node@26.6.12':
     dependencies:
-      undici-types: 7.24.6
+      undici-types: 8.9.0
 
   '@typescript-eslint/eslint-plugin@8.76.0(@typescript-eslint/parser@8.76.0(eslint@10.15.0(supports-color@7.2.0))(supports-color@7.2.0)(typescript@6.0.3))(eslint@10.15.0(supports-color@7.2.0))(supports-color@7.2.0)(typescript@6.0.3)':
     dependencies:
@@ -2405,7 +2405,7 @@ snapshots:
       obug: 2.2.1
       std-env: 4.3.0
       tinyrainbow: 3.2.1
-      vitest: 4.1.9(@types/node@24.19.5)(@vitest/coverage-v8@4.1.9)(vite@8.4.3(@types/node@24.19.5)(yaml@2.9.1))
+      vitest: 4.1.9(@types/node@26.6.12)(@vitest/coverage-v8@4.1.9)(vite@8.4.3(@types/node@26.6.12)(yaml@2.9.1))
 
   '@vitest/expect@4.1.9':
     dependencies:
@@ -2416,13 +2416,13 @@ snapshots:
       chai: 6.3.0
       tinyrainbow: 3.2.1
 
-  '@vitest/mocker@4.1.9(vite@8.4.3(@types/node@24.19.5)(yaml@2.9.1))':
+  '@vitest/mocker@4.1.9(vite@8.4.3(@types/node@26.6.12)(yaml@2.9.1))':
     dependencies:
       '@vitest/spy': 4.1.9
       estree-walker: 3.0.3
       magic-string: 0.30.21
     optionalDependencies:
-      vite: 8.4.3(@types/node@24.19.5)(yaml@2.9.1)
+      vite: 8.4.3(@types/node@26.6.12)(yaml@2.9.1)
 
   '@vitest/pretty-format@4.1.9':
     dependencies:
@@ -3291,7 +3291,7 @@ snapshots:
 
   typescript@6.0.3: {}
 
-  undici-types@7.24.6: {}
+  undici-types@8.9.0: {}
 
   undici@7.30.1: {}
 
@@ -3305,7 +3305,7 @@ snapshots:
 
   uuid@11.1.1: {}
 
-  vite@8.4.3(@types/node@24.19.5)(yaml@2.9.1):
+  vite@8.4.3(@types/node@26.6.12)(yaml@2.9.1):
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
@@ -3313,15 +3313,15 @@ snapshots:
       rolldown: 1.4.0
       tinyglobby: 0.2.17
     optionalDependencies:
-      '@types/node': 24.19.5
+      '@types/node': 26.6.12
       fsevents: 2.3.3
       napi-windows-process-start-time: 0.1.0
       yaml: 2.9.1
 
-  vitest@4.1.9(@types/node@24.19.5)(@vitest/coverage-v8@4.1.9)(vite@8.4.3(@types/node@24.19.5)(yaml@2.9.1)):
+  vitest@4.1.9(@types/node@26.6.12)(@vitest/coverage-v8@4.1.9)(vite@8.4.3(@types/node@26.6.12)(yaml@2.9.1)):
     dependencies:
       '@vitest/expect': 4.1.9
-      '@vitest/mocker': 4.1.9(vite@8.4.3(@types/node@24.19.5)(yaml@2.9.1))
+      '@vitest/mocker': 4.1.9(vite@8.4.3(@types/node@26.6.12)(yaml@2.9.1))
       '@vitest/pretty-format': 4.1.9
       '@vitest/runner': 4.1.9
       '@vitest/snapshot': 4.1.9
@@ -3338,10 +3338,10 @@ snapshots:
       tinyexec: 1.5.1
       tinyglobby: 0.2.17
       tinyrainbow: 3.2.1
-      vite: 8.4.3(@types/node@24.19.5)(yaml@2.9.1)
+      vite: 8.4.3(@types/node@26.6.12)(yaml@2.9.1)
       why-is-node-running: 2.3.0
     optionalDependencies:
-      '@types/node': 24.19.5
+      '@types/node': 26.6.12
       '@vitest/coverage-v8': 4.1.9(vitest@4.1.9)
     transitivePeerDependencies:
       - msw
